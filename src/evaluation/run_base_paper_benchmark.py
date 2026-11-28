@@ -356,6 +356,7 @@ def _hcad_config_id() -> str:
     """
     from src.config import (
         LLM_MODEL,
+        cross_encoder_weight,
         dense_anchor_k,
         dense_anchor_min,
         dense_weight,
@@ -379,7 +380,7 @@ def _hcad_config_id() -> str:
         f"|tau={tau_sat()}|exp={expansion_rule()}"
         f"|mask={int(presence_masking_enabled())}|rv={int(relation_vocab_enabled())}"
         f"|ortho={ortho_strength():g}|gate={int(decision_gate_enabled())}"
-        f"|gmin={gate_min_relevance():g}"
+        f"|gmin={gate_min_relevance():g}|ce={cross_encoder_weight():g}"
     )
 
 
@@ -908,6 +909,7 @@ def build_arms(arm_ids: Sequence[str]) -> Dict[str, BenchmarkArm]:
     if "hybrid" in arm_ids:
         arms["hybrid"] = BenchmarkArm("hybrid", ARM_LABELS["hybrid"], hybrid.retrieve,
                                       build_rag_messages)
+    reranker = None
     if "reranker" in arm_ids:
         from src.baselines.cross_encoder_rag import CrossEncoderRerankRAG
         reranker = CrossEncoderRerankRAG(
@@ -923,6 +925,8 @@ def build_arms(arm_ids: Sequence[str]) -> Dict[str, BenchmarkArm]:
         from src.core.hcad_retriever import HCADRetriever
 
         hcad = HCADRetriever(fail_on_vector_error=True)
+        if reranker is not None and getattr(hcad, "_cross_encoder", None) is None:
+            hcad._cross_encoder = reranker.cross_encoder
         hcad._ensure_components()
         _ = hcad.graph
         _ = hcad.hypergraph

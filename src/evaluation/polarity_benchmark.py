@@ -678,6 +678,19 @@ def run_polarity_benchmark(arms: Sequence[str] = ("bm25", "dense", "hybrid", "re
         enc = _default_encoder()
     if {"dense", "hybrid"} & set(arms):
         dense = make_dense_ranker(corpus, enc)
+
+    shared_ce = cross_encoder
+    if shared_ce is None and "reranker" in arms:
+        from src.baselines.cross_encoder_rag import MedCPTCrossEncoder
+        shared_ce = MedCPTCrossEncoder()
+    shared_hcad = hcad_retriever
+    if shared_hcad is None and ({"hcad", "hcad_kg"} & set(arms)):
+        import networkx as nx
+        from src.core.hcad_retriever import HCADRetriever
+        shared_hcad = HCADRetriever(graph=nx.Graph(), collection=None)
+    if shared_hcad is not None and shared_ce is not None and getattr(shared_hcad, "_cross_encoder", None) is None:
+        shared_hcad._cross_encoder = shared_ce
+
     for arm in arms:
         if arm == "bm25":
             rankers[arm] = bm25
@@ -686,13 +699,13 @@ def run_polarity_benchmark(arms: Sequence[str] = ("bm25", "dense", "hybrid", "re
         elif arm == "hybrid":
             rankers[arm] = make_hybrid_ranker(bm25, dense)
         elif arm == "reranker":
-            rankers[arm] = make_reranker_ranker(corpus, cross_encoder=cross_encoder)
+            rankers[arm] = make_reranker_ranker(corpus, cross_encoder=shared_ce)
         elif arm == "rel_prefix":
             rankers[arm] = make_rel_prefix_ranker(corpus, enc)
         elif arm == "hcad":
-            rankers[arm] = make_hcad_ranker(corpus, hcad_retriever, with_kg_metadata=False)
+            rankers[arm] = make_hcad_ranker(corpus, shared_hcad, with_kg_metadata=False)
         elif arm == "hcad_kg":
-            rankers[arm] = make_hcad_ranker(corpus, hcad_retriever, with_kg_metadata=True)
+            rankers[arm] = make_hcad_ranker(corpus, shared_hcad, with_kg_metadata=True)
         else:
             raise ValueError(f"Unknown polarity arm {arm!r}")
 

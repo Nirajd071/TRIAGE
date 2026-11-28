@@ -34,7 +34,7 @@ class MedCPTCrossEncoder:
         from src.config import resolve_embed_device
         from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-        self._device = resolve_embed_device()
+        self._device = resolve_embed_device(min_free_mb=600)
         logger.info("Loading Cross-Encoder %s on %s...", self.model_name, self._device)
         self._tokenizer = AutoTokenizer.from_pretrained(self.model_name)
         self._model = AutoModelForSequenceClassification.from_pretrained(self.model_name)

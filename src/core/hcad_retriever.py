@@ -24,6 +24,7 @@ from src.config import (
     SCORE_WEIGHT_MODIFIER,
     SCORE_WEIGHT_RELATION,
     aniso_dim_weighting_enabled,
+    cross_encoder_weight,
     decision_gate_enabled,
     dense_anchor_k,
     dense_anchor_min,
@@ -116,6 +117,7 @@ class HCADRetriever:
         self._learned_weights: Optional[dict] = None
         self._node_lookup: Optional[dict] = None
         self._decision_gate: Optional[object] = None
+        self._cross_encoder: Optional[object] = None
         self._entity_res_cache: dict[str, Optional[str]] = {}
         # Learned query-adaptive tensor (HCAD_TENSOR_MODE=learned). The
         # override hook is used ONLY by the tensor trainer to evaluate
@@ -136,6 +138,29 @@ class HCADRetriever:
         logger.warning("Vector store retrieval failed: %s", exc)
         if self.fail_on_vector_error:
             raise RuntimeError("Vector store retrieval failed during benchmark retrieval.") from exc
+
+    def _get_cross_encoder(self):
+        """Lazily load MedCPTCrossEncoder for candidate reranking, or None if disabled/unavailable."""
+        if self._cross_encoder is False:
+            return None
+        if self._cross_encoder is not None:
+            return self._cross_encoder
+        if cross_encoder_weight() <= 0.0:
+            return None
+        # Keep synthetic/mocked decoupler unit tests fast and offline
+        if getattr(getattr(self._decoupler, "__class__", None), "__name__", "") != "SemanticDecoupler":
+            return None
+        try:
+            from src.baselines.cross_encoder_rag import MedCPTCrossEncoder
+
+            ce = MedCPTCrossEncoder()
+            ce._ensure_loaded()
+            self._cross_encoder = ce
+            return ce
+        except Exception as exc:
+            logger.warning("MedCPTCrossEncoder unavailable (%s); continuing without cross-encoder.", exc)
+            self._cross_encoder = False
+            return None
 
     def _get_tensor(self):
         """Load the learned dynamic tensor when HCAD_TENSOR_MODE=learned.
@@ -809,7 +834,28 @@ class HCADRetriever:
                 lex = pool_bm25_normalized(bm25_q, candidate_docs)
                 semantic_base = (1.0 - w_lex) * dense + w_lex * lex
             else:
-                semantic_base = dense
+                semantic_base = dense.copy()
+            pre_phi = (w_d * semantic_base + (1.0 - w_d) * phi_struct).astype(np.float32)
+
+            ce_probs = None
+            w_ce = cross_encoder_weight()
+            ce = self._get_cross_encoder() if w_ce > 0.0 else None
+            if ce is not None and len(candidates) > 0:
+                rerank_k = min(len(candidates), 24)
+                top_idxs = np.argsort(-pre_phi, kind="stable")[:rerank_k]
+                sub_docs = [candidate_docs[int(idx)] for idx in top_idxs]
+                try:
+                    logits = np.asarray(ce.score_pairs(query, sub_docs), dtype=np.float32)
+                    ce_probs = (1.0 / (1.0 + np.exp(-np.clip(logits, -20.0, 20.0)))).astype(np.float32)
+                    eff_ce = max(w_ce, 0.50) if (len(candidates) <= 10 and has_general_negation(query)) else w_ce
+                    semantic_base = np.asarray(semantic_base, dtype=np.float32).copy()
+                    semantic_base[top_idxs] = (
+                        (1.0 - eff_ce) * semantic_base[top_idxs] + eff_ce * ce_probs
+                    )
+                except Exception as exc:
+                    logger.warning("Cross-encoder scoring skipped (%s).", exc)
+                    ce_probs = None
+
             phi_scores = (w_d * semantic_base + (1.0 - w_d) * phi_struct).astype(np.float32)
             if polarity_scoring_enabled():
                 pol_adj = polarity_adjustments(
@@ -822,6 +868,7 @@ class HCADRetriever:
                 pol_adj = None
         else:
             dense = np.zeros(len(candidates), dtype=np.float32)
+            ce_probs = None
             pol_adj = None
             phi_scores = phi_struct
         for ctx, s_struct, s_dense in zip(candidates, phi_struct, dense):
@@ -845,6 +892,22 @@ class HCADRetriever:
         self._last_phi_scores = np.asarray(phi_scores)
         self._last_query_presence = query_presence
         self._last_candidate_presence = candidate_presence
+
+        if (
+            ce_probs is not None
+            and len(candidates) > 10
+            and decision_gate_enabled()
+            and self.enable_decision_gate
+            and float(ce_probs.max()) < 0.25
+            and float(phi_struct.max()) < 0.55
+            and float(dense.max()) < 0.72
+        ):
+            timings["scoring_and_filter"] = time.perf_counter() - _t
+            logger.warning(
+                "Cross-encoder OOD guard abstained (max_ce=%.3f, max_struct=%.3f, max_dense=%.3f).",
+                float(ce_probs.max()), float(phi_struct.max()), float(dense.max()),
+            )
+            return []
 
         filtered = self._filter.filter_contexts(
             candidates,

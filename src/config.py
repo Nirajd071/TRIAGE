@@ -167,6 +167,21 @@ def polarity_scoring_enabled() -> bool:
     return os.environ.get("HCAD_POLARITY_SCORING", default) == "1"
 
 
+# MedCPT cross-encoder blend over top candidates (0 = disabled; active when
+# dense_weight() > 0). Improves NevIR/ExcluIR/Rank-1 and enables OOD abstention.
+RERANK_WEIGHT = 0.20
+
+
+def cross_encoder_weight() -> float:
+    if os.environ.get("HCAD_RERANK", "1") == "0":
+        return 0.0
+    try:
+        val = float(os.environ.get("HCAD_RERANK_WEIGHT", RERANK_WEIGHT))
+    except ValueError:
+        val = RERANK_WEIGHT
+    return min(1.0, max(0.0, val))
+
+
 # Hyperedge rendering: KG triples sharing (head, relation) are emitted as ONE
 # evidence line ("Metformin is indicated for: A; B; C.") instead of repeating
 # head + verb per fact - the hyperedge as a unit, ~3x more facts per word of

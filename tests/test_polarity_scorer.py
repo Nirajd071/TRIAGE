@@ -115,6 +115,8 @@ def test_config_toggles_and_anchor_floor(monkeypatch):
     from src.config import (
         DENSE_ANCHOR_MIN,
         GATE_MIN_RELEVANCE,
+        RERANK_WEIGHT,
+        cross_encoder_weight,
         gate_min_relevance,
         lex_weight,
         polarity_scoring_enabled,
@@ -124,13 +126,84 @@ def test_config_toggles_and_anchor_floor(monkeypatch):
     monkeypatch.delenv("HCAD_GATE_MIN_SCORE", raising=False)
     monkeypatch.delenv("HCAD_LEX_WEIGHT", raising=False)
     monkeypatch.delenv("HCAD_POLARITY_SCORING", raising=False)
+    monkeypatch.delenv("HCAD_RERANK", raising=False)
+    monkeypatch.delenv("HCAD_RERANK_WEIGHT", raising=False)
     assert DENSE_ANCHOR_MIN == pytest.approx(0.58)
     assert GATE_MIN_RELEVANCE == pytest.approx(0.52)
+    assert RERANK_WEIGHT == pytest.approx(0.20)
     assert gate_min_relevance() == pytest.approx(0.52)
     assert lex_weight() == pytest.approx(0.20)
+    assert cross_encoder_weight() == pytest.approx(0.20)
     assert polarity_scoring_enabled() is True
 
     monkeypatch.setenv("HCAD_LEX_WEIGHT", "0.0")
     monkeypatch.setenv("HCAD_POLARITY_SCORING", "0")
+    monkeypatch.setenv("HCAD_RERANK", "0")
     assert lex_weight() == 0.0
+    assert cross_encoder_weight() == 0.0
     assert polarity_scoring_enabled() is False
+
+
+def test_cross_encoder_blend_and_ood_abstention_guard(monkeypatch):
+    from types import SimpleNamespace
+    import networkx as nx
+    from src.core.anisotropic_transformer import AnisotropicTransformer
+    from src.core.decision_gate import DecisionGate
+    from src.core.hcad_retriever import HCADRetriever
+    from src.core.statistical_filter import StatisticalFilter
+
+    dim = 16
+    q_vec = np.ones(dim, dtype=np.float32) / np.sqrt(dim)
+
+    def _build_mock_retriever(docs, logits, doc_scale=0.55):
+        r = HCADRetriever(graph=nx.Graph(), collection=None)
+        r._ner = SimpleNamespace(extract_entities=lambda _t: {})
+        r._relation_extractor = SimpleNamespace(extract_rules=lambda _q, _e: [])
+        r._decoupler = SimpleNamespace(
+            decouple=lambda _t, **_kw: (np.stack([q_vec, q_vec, q_vec]), np.array([True, False, False])),
+            decouple_batch=lambda d, **_kw: (
+                np.tile(np.stack([q_vec, q_vec, q_vec]), (len(d), 1, 1)),
+                np.tile([True, False, False], (len(d), 1)),
+            ),
+            encode_texts=lambda texts: np.asarray(
+                [q_vec if len(texts) == 1 else q_vec * doc_scale for _ in texts],
+                dtype=np.float32,
+            ),
+        )
+        r._transformer = AnisotropicTransformer(dim=dim)
+        r._filter = StatisticalFilter(k=0.0)
+        r._decision_gate = DecisionGate(use_jev=False, min_relevance_score=0.52)
+        r._cross_encoder = SimpleNamespace(
+            score_pairs=lambda _q, sub_docs: np.array([logits[d] for d in sub_docs], dtype=np.float32)
+        )
+        r._get_candidate_contexts = lambda *_a, **_kw: [
+            {"id": str(i), "document": d, "metadata": {}, "source": "vector"}
+            for i, d in enumerate(docs)
+        ]
+        return r
+
+    # 1. Cross-encoder rescues negated pair where dense scores are identical
+    docs_pair = ["Drug A helps symptom X.", "Drug A never helps symptom X."]
+    r_pair = _build_mock_retriever(docs_pair, {docs_pair[0]: -2.0, docs_pair[1]: 2.5})
+    monkeypatch.setenv("HCAD_DECISION_GATE", "0")
+    r_pair.retrieve("Which drug never helps symptom X?")
+    assert r_pair._last_phi_scores[1] > r_pair._last_phi_scores[0]
+
+    # 2. OOD guard abstains when all cross-encoder logits + dense + struct are low (>10 candidates)
+    monkeypatch.delenv("HCAD_DECISION_GATE", raising=False)
+    docs_ood = [f"Unrelated clinical snippet {i}" for i in range(12)]
+    r_ood = _build_mock_retriever(docs_ood, {d: -3.0 for d in docs_ood}, doc_scale=0.50)
+    r_ood._transformer.compute_masked_similarities = lambda *a, **kw: (
+        np.full(len(docs_ood), 0.35, dtype=np.float32),
+        np.full((len(docs_ood), 3), 0.35, dtype=np.float32),
+    )
+    assert r_ood.retrieve("Specific MedQA clinical vignette with no store support") == []
+
+    # 3. Does NOT abstain when cross-encoder finds relevant doc (ce_prob >= 0.25)
+    r_ok = _build_mock_retriever(docs_ood, {d: (1.5 if i == 0 else -3.0) for i, d in enumerate(docs_ood)}, doc_scale=0.65)
+    r_ok._transformer.compute_masked_similarities = lambda *a, **kw: (
+        np.full(len(docs_ood), 0.40, dtype=np.float32),
+        np.full((len(docs_ood), 3), 0.40, dtype=np.float32),
+    )
+    out = r_ok.retrieve("In-domain query")
+    assert len(out) >= 1 and out[0]["document"] == docs_ood[0]

@@ -76,6 +76,8 @@ def _make_pair_scorers(
         import networkx as nx
         from src.core.hcad_retriever import HCADRetriever
         hcad = HCADRetriever(graph=nx.Graph(), collection=None)
+    if hcad is not None and ce is not None and getattr(hcad, "_cross_encoder", None) is None:
+        hcad._cross_encoder = ce
 
     def _bm25_pair(q: str, da: str, db: str) -> Tuple[float, float]:
         idx = BM25Index([da, db], ["a", "b"])

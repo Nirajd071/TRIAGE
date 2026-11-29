@@ -644,7 +644,7 @@ def majority_vote(labels: List[str]) -> str:
 
 
 class MultiJudgeEvaluator:
-    """Ensemble of independent LLM judges (default: Qwen3.8-27B, MedGemma-27B, Phi4-14B, Mistral-Small-3.2-24B).
+    """Ensemble of independent LLM judges (default: Qwen3-14B, Gemma3-12B, Phi4-14B, Mistral-7B).
 
     - Each judge scores / compares independently; per-judge verdicts are
       kept so inter-judge agreement (Cohen's / Fleiss' kappa) can be

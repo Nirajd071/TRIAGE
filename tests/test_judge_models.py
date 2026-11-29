@@ -29,18 +29,18 @@ def test_every_registry_entry_has_default_quant():
 
 def test_index_and_quant_resolve_to_exact_tags():
     assert len(JUDGE_MODELS) == 4
-    assert resolve_judge_tag(0) == "qwen3:14b-q4_K_M"
-    assert resolve_judge_tag(1) == "gemma3:12b-it-q4_K_M"
+    assert resolve_judge_tag(0) == "qwen3.8:27b-q4_K_M"
+    assert resolve_judge_tag(1) == "medgemma:27b-it-q4_K_M"
     assert resolve_judge_tag(2) == "phi4:14b-q4_K_M"
-    assert resolve_judge_tag(3) == "mistral:7b-instruct-v0.3-q4_K_M"
+    assert resolve_judge_tag(3) == "mistral-small3.2:24b-instruct-2506-q4_K_M"
 
 
 def test_precedence_explicit_tag_then_index_then_default():
     assert resolve_judge_ollama_model({}) == DEFAULT_JUDGE_TAG
-    assert resolve_judge_ollama_model({"JUDGE_MODEL_INDEX": "3"}) == "mistral:7b-instruct-v0.3-q4_K_M"
+    assert resolve_judge_ollama_model({"JUDGE_MODEL_INDEX": "3"}) == "mistral-small3.2:24b-instruct-2506-q4_K_M"
     assert resolve_judge_ollama_model(
-        {"JUDGE_MODEL_INDEX": "3", "JUDGE_OLLAMA_MODEL": "mistral:7b-instruct-v0.3-q4_K_M"}
-    ) == "mistral:7b-instruct-v0.3-q4_K_M"
+        {"JUDGE_MODEL_INDEX": "3", "JUDGE_OLLAMA_MODEL": "mistral-small3.2:24b-instruct-2506-q4_K_M"}
+    ) == "mistral-small3.2:24b-instruct-2506-q4_K_M"
 
 
 def test_multi_index_selects_a_panel():
@@ -48,7 +48,7 @@ def test_multi_index_selects_a_panel():
     assert parse_indices(2) == [2]
     assert parse_indices([0, 1, 2, 3]) == [0, 1, 2, 3]
     assert resolve_judge_tags({"JUDGE_MODEL_INDEX": "0,3"}) == [
-        "qwen3:14b-q4_K_M", "mistral:7b-instruct-v0.3-q4_K_M"]
+        "qwen3.8:27b-q4_K_M", "mistral-small3.2:24b-instruct-2506-q4_K_M"]
     assert resolve_judge_tags({}) is None
 
 
@@ -74,21 +74,21 @@ def test_ensemble_follows_judge_index(monkeypatch):
     assert judge_ensemble_specs() == default
 
     monkeypatch.setenv("JUDGE_MODEL_INDEX", "1")
-    assert judge_ensemble_specs() == [("ollama", "gemma3:12b-it-q4_K_M")]
+    assert judge_ensemble_specs() == [("ollama", "medgemma:27b-it-q4_K_M")]
     monkeypatch.setenv("JUDGE_MODEL_INDEX", "0,3")
-    assert judge_ensemble_specs() == [("ollama", "qwen3:14b-q4_K_M"),
-                                      ("ollama", "mistral:7b-instruct-v0.3-q4_K_M")]
+    assert judge_ensemble_specs() == [("ollama", "qwen3.8:27b-q4_K_M"),
+                                      ("ollama", "mistral-small3.2:24b-instruct-2506-q4_K_M")]
     # an explicit ensemble still wins
     monkeypatch.setenv("JUDGE_ENSEMBLE", "ollama:phi4:14b-q4_K_M")
     assert judge_ensemble_specs() == [("ollama", "phi4:14b-q4_K_M")]
 
 
 def test_thinking_detection_and_slug():
-    assert is_thinking_model("qwen3:14b-q4_K_M")
+    assert is_thinking_model("qwen3.8:27b-q4_K_M")
     assert not is_thinking_model("phi4:14b-q4_K_M")
-    assert not is_thinking_model("gemma3:12b-it-qat")
-    assert not is_thinking_model("mistral:7b-instruct-v0.3-q4_K_M")
-    assert judge_slug("ollama:gemma3:12b-it-qat") == "ollama_gemma3_12b-it-qat"
+    assert not is_thinking_model("medgemma:27b-it-q4_K_M")
+    assert not is_thinking_model("mistral-small3.2:24b-instruct-2506-q4_K_M")
+    assert judge_slug("ollama:medgemma:27b-it-q4_K_M") == "ollama_medgemma_27b-it-q4_K_M"
 
 
 class _Resp:
@@ -113,11 +113,11 @@ def test_http_judge_payload_disables_thinking_and_sets_ctx():
         captured.update(json)
         return _Resp({"message": {"content": '{"ok": true}'}})
 
-    client = UnifiedLLMClient(model="qwen3:14b-q4_K_M", provider="ollama",
+    client = UnifiedLLMClient(model="qwen3.8:27b-q4_K_M", provider="ollama",
                               strict=True, is_judge=True)
     with patch("src.core.llm_client.requests.post", fake_post):
         client.chat([{"role": "user", "content": "x"}], json_mode=True)
-    assert captured["model"] == "qwen3:14b-q4_K_M"
+    assert captured["model"] == "qwen3.8:27b-q4_K_M"
     assert captured["think"] is False
     assert captured["format"] == "json"
     assert captured["options"]["num_ctx"] == cfg.JUDGE_NUM_CTX
@@ -131,11 +131,11 @@ def test_http_judge_payload_disables_thinking_and_sets_ctx():
 def test_check_ready_reports_missing_model():
     from src.core.llm_client import UnifiedLLMClient
 
-    client = UnifiedLLMClient(model="gemma3:12b-it-q4_K_M", provider="ollama",
+    client = UnifiedLLMClient(model="medgemma:27b-it-q4_K_M", provider="ollama",
                               strict=True, is_judge=True)
     tags = _Resp({"models": [{"name": "llama3.1:8b"}]})
     with patch("src.core.llm_client.requests.get", return_value=tags):
-        with pytest.raises(RuntimeError, match="ollama pull gemma3:12b-it-q4_K_M"):
+        with pytest.raises(RuntimeError, match="ollama pull medgemma:27b-it-q4_K_M"):
             client.check_ready()
 
 
@@ -176,22 +176,22 @@ def test_checkpoint_resume_is_per_judge_panel(tmp_path):
             "arms": {"hcad": "HCAD-RAG"}, "scores": {}, "selection": {},
             "hcad_config_id": _hcad_config_id()}
     rows = [
-        {**base, "question": "q1", "judges": ["ollama:qwen3:14b-q4_K_M"]},
-        {**base, "question": "q2", "judges": ["ollama:gemma3:12b-it-q4_K_M"]},
+        {**base, "question": "q1", "judges": ["ollama:qwen3.8:27b-q4_K_M"]},
+        {**base, "question": "q2", "judges": ["ollama:medgemma:27b-it-q4_K_M"]},
         {**{k: v for k, v in base.items() if k != "hcad_config_id"},
-         "question": "q3", "judges": ["ollama:qwen3:14b-q4_K_M"]},  # legacy record
+         "question": "q3", "judges": ["ollama:qwen3.8:27b-q4_K_M"]},  # legacy record
     ]
     ckpt.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
 
     assert _completed_questions_from_checkpoint(
         ckpt, "test", "s", required_arms=["hcad"],
-        required_judges=["ollama:qwen3:14b-q4_K_M"]) == {"q1"}
+        required_judges=["ollama:qwen3.8:27b-q4_K_M"]) == {"q1"}
     assert _completed_questions_from_checkpoint(
         ckpt, "test", "s", required_arms=["hcad"],
         required_judges=["ollama:phi4:14b-q4_K_M"]) == set()
     recs = _records_from_checkpoint(
         ckpt, {"q1", "q2", "q3"}, question_pool="test", question_set_id="s",
-        required_judges=["ollama:gemma3:12b-it-q4_K_M"])
+        required_judges=["ollama:medgemma:27b-it-q4_K_M"])
     assert [r["question"] for r in recs["per_question"]] == ["q2"]
 
 
@@ -208,8 +208,8 @@ def test_ensemble_preflight_fails_loudly_on_unreachable_judge():
     local_good, local_bad = MagicMock(), MagicMock()
     local_bad.check_ready.side_effect = RuntimeError("model not pulled")
     panel = MultiJudgeEvaluator([
-        BasePaperEvaluator(judge_llm=local_good, name="ollama:qwen3:14b-q4_K_M"),
-        BasePaperEvaluator(judge_llm=local_bad, name="ollama:gemma3:12b-it-q4_K_M"),
+        BasePaperEvaluator(judge_llm=local_good, name="ollama:qwen3.8:27b-q4_K_M"),
+        BasePaperEvaluator(judge_llm=local_bad, name="ollama:medgemma:27b-it-q4_K_M"),
     ])
     with pytest.raises(RuntimeError, match="model not pulled"):
         panel.check_ready()
@@ -224,10 +224,10 @@ def test_four_judge_panel_and_keep_alive(monkeypatch):
     monkeypatch.setenv("JUDGE_QUANT", "q4_K_M")
 
     assert judge_ensemble_specs() == [
-        ("ollama", "qwen3:14b-q4_K_M"),
-        ("ollama", "gemma3:12b-it-q4_K_M"),
+        ("ollama", "qwen3.8:27b-q4_K_M"),
+        ("ollama", "medgemma:27b-it-q4_K_M"),
         ("ollama", "phi4:14b-q4_K_M"),
-        ("ollama", "mistral:7b-instruct-v0.3-q4_K_M"),
+        ("ollama", "mistral-small3.2:24b-instruct-2506-q4_K_M"),
     ]
 
     captured = {}
@@ -238,7 +238,7 @@ def test_four_judge_panel_and_keep_alive(monkeypatch):
         return _Resp({"message": {"content": '{"ok": true}'}})
 
     monkeypatch.setenv("OLLAMA_KEEP_ALIVE", "0")
-    client = UnifiedLLMClient(model="mistral:7b-instruct-v0.3-q4_K_M", provider="ollama",
+    client = UnifiedLLMClient(model="mistral-small3.2:24b-instruct-2506-q4_K_M", provider="ollama",
                               strict=True, is_judge=True)
     with patch("src.core.llm_client.requests.post", fake_post):
         client.chat([{"role": "user", "content": "hi"}], json_mode=True)

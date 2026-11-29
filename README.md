@@ -204,7 +204,7 @@ Arms (one label each, used verbatim in JSON, tables and figures):
 Dense RAG (S-PubMedBERT, top-5), Hybrid BM25+Dense RAG (RRF, top-5), HCAD-RAG.
 Judges: selected locally via `JUDGE_MODEL_INDEX` (below), or an explicit
 `JUDGE_ENSEMBLE` list of `ollama:<model>` tags. The default 4-judge panel is
-`ollama:qwen3:14b-q4_K_M,ollama:gemma3:12b-it-q4_K_M,ollama:phi4:14b-q4_K_M,ollama:mistral:7b-instruct-v0.3-q4_K_M`.
+`ollama:qwen3.8:27b-q4_K_M,ollama:medgemma:27b-it-q4_K_M,ollama:phi4:14b-q4_K_M,ollama:mistral-small3.2:24b-instruct-2506-q4_K_M`.
 Every call runs in JSON mode, and a judge failure never becomes a neutral
 fallback score.
 Outputs:
@@ -234,20 +234,20 @@ and every judge call in `src/` follows, with no source edits:
 
 | `JUDGE_MODEL_INDEX` | Judge | `q4_K_M` tag | Size |
 |---|---|---|---|
-| 0 | Qwen3-14B | `qwen3:14b-q4_K_M` | 9.3 GB |
-| 1 | Gemma 3 12B IT | `gemma3:12b-it-q4_K_M` | 8.2 GB |
+| 0 | Qwen3.8-27B | `qwen3.8:27b-q4_K_M` | 18 GB |
+| 1 | MedGemma-27B-IT | `medgemma:27b-it-q4_K_M` | 17 GB |
 | 2 | Phi-4 14B | `phi4:14b-q4_K_M` | 9.1 GB |
-| 3 | Mistral 7B Instruct v0.3 | `mistral:7b-instruct-v0.3-q4_K_M` | 4.37 GB |
+| 3 | Mistral Small 3.2 24B | `mistral-small3.2:24b-instruct-2506-q4_K_M` | 15 GB |
 
 - `JUDGE_MODEL_INDEX=0` selects one judge; `JUDGE_MODEL_INDEX=0,1,2,3` selects the full 4-judge
   cross-vendor consensus panel, with Cohen's/Fleiss' kappa reported.
 - Precedence: `JUDGE_ENSEMBLE` > `JUDGE_MODEL_INDEX` > default panel (indices `0,1,2,3`).
 - `JUDGE_QUANT` (default `q4_K_M`) picks the quantization; some models also
-  offer `qat`, `q8_0` and `fp16`. An unknown index or quant fails
+  offer `q8_0` and `fp16`. An unknown index or quant fails
   immediately with the menu.
 - **All LLMs are 4-bit**: the generator (`llama3.1:8b-instruct-q4_K_M`) and the 4-judge panel use explicit
   `q4_K_M` tags rather than Ollama's implicit default tag.
-- Memory: judge calls send `num_ctx=8192`. Reasoning models (`qwen3`) get
+- Memory: judge calls send `num_ctx=8192`. Reasoning models (`qwen3` / `qwen3.8`) get
   `think=False`, so chain-of-thought does not consume the
   token budget or break the JSON.
 - On Kaggle the notebook exposes **only** `JUDGE_MODEL_INDEX`. The quant,

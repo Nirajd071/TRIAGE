@@ -8,10 +8,10 @@ requires editing source files:
     JUDGE_MODEL_INDEX=0,1,2,3 python src/main.py base-paper ...
 
 Judges (4 cross-vendor families, zero overlap with Llama-3.1-8B generator):
-    0 = Qwen3-14B                 (Alibaba)
-    1 = Gemma 3 12B IT            (Google)
-    2 = Phi-4 14B                 (Microsoft)
-    3 = Mistral 7B Instruct v0.3  (Mistral AI)
+    0 = Qwen3.8-27B             (Alibaba)
+    1 = MedGemma-27B-IT         (Google)
+    2 = Phi-4 14B               (Microsoft)
+    3 = Mistral Small 3.2 24B   (Mistral AI)
 
 Judge ensemble used by the benchmark (config.judge_ensemble_specs):
     1. JUDGE_ENSEMBLE      - explicit "ollama:<model>,..." list
@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 DEFAULT_QUANT = "q4_K_M"
-DEFAULT_JUDGE_TAG = "qwen3:14b-q4_K_M"
+DEFAULT_JUDGE_TAG = "qwen3.8:27b-q4_K_M"
 
 # Model families that emit chain-of-thought unless told not to. Thinking
 # tokens eat the judge's token budget and break JSON parsing, so the client
@@ -63,25 +63,22 @@ class JudgeModel:
 
 JUDGE_MODELS: List[JudgeModel] = [
     JudgeModel(  # 0
-        name="Qwen3-14B",
+        name="Qwen3.8-27B",
         quants={
-            "q4_K_M": "qwen3:14b-q4_K_M",
-            "q8_0": "qwen3:14b-q8_0",
-            "fp16": "qwen3:14b-fp16",
+            "q4_K_M": "qwen3.8:27b-q4_K_M",
+            "q8_0": "qwen3.8:27b-q8_0",
         },
-        sizes_gb={"q4_K_M": 9.3, "q8_0": 16.0, "fp16": 30.0},
+        sizes_gb={"q4_K_M": 18.0, "q8_0": 30.0},
         note="Alibaba; thinking disabled automatically",
     ),
     JudgeModel(  # 1
-        name="Gemma 3 12B IT",
+        name="MedGemma-27B-IT",
         quants={
-            "qat": "gemma3:12b-it-qat",
-            "q4_K_M": "gemma3:12b-it-q4_K_M",
-            "q8_0": "gemma3:12b-it-q8_0",
-            "fp16": "gemma3:12b-it-fp16",
+            "q4_K_M": "medgemma:27b-it-q4_K_M",
+            "q8_0": "medgemma:27b-it-q8_0",
         },
-        sizes_gb={"qat": 8.9, "q4_K_M": 8.2, "q8_0": 13.0, "fp16": 24.0},
-        note="Google; 'qat' = quantization-aware 4-bit",
+        sizes_gb={"q4_K_M": 17.0, "q8_0": 30.0},
+        note="Google; clinical-specialized Gemma 3 27B",
     ),
     JudgeModel(  # 2
         name="Phi-4 14B",
@@ -94,13 +91,14 @@ JUDGE_MODELS: List[JudgeModel] = [
         note="Microsoft; STEM/clinical reasoning",
     ),
     JudgeModel(  # 3
-        name="Mistral 7B Instruct v0.3",
+        name="Mistral Small 3.2 24B",
         quants={
-            "q4_K_M": "mistral:7b-instruct-v0.3-q4_K_M",
-            "q8_0": "mistral:7b-instruct-v0.3-q8_0",
+            "q4_K_M": "mistral-small3.2:24b-instruct-2506-q4_K_M",
+            "q8_0": "mistral-small3.2:24b-instruct-2506-q8_0",
+            "fp16": "mistral-small3.2:24b-instruct-2506-fp16",
         },
-        sizes_gb={"q4_K_M": 4.37, "q8_0": 7.7},
-        note="Mistral AI; compact 4th family (smallest/fastest)",
+        sizes_gb={"q4_K_M": 15.0, "q8_0": 26.0, "fp16": 48.0},
+        note="Mistral AI; 24B instruction-tuned (non-thinking)",
     ),
 ]
 

@@ -26,10 +26,10 @@ done
 # 4-bit generator + 4-judge cross-vendor panel (src/config.LLM_MODEL + src/judge_models.py 0..3)
 for tag in \
     llama3.1:8b-instruct-q4_K_M \
-    qwen3:14b-q4_K_M \
-    gemma3:12b-it-q4_K_M \
+    qwen3.8:27b-q4_K_M \
+    medgemma:27b-it-q4_K_M \
     phi4:14b-q4_K_M \
-    mistral:7b-instruct-v0.3-q4_K_M
+    mistral-small3.2:24b-instruct-2506-q4_K_M
 do
     ollama pull "$tag" || echo "model pull failed ($tag) - check volume"
 done

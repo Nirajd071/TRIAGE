@@ -15,7 +15,7 @@ evidence budget; arms differ only in retrieval.
 
 Outputs (results/base_paper_benchmark_results.json):
 - 5-dimension rubric scores (0-100), consensus over a 4-judge local Ollama
-  ensemble (Qwen3-14B, Gemma3-12B, Phi4-14B, Mistral-7B), with bootstrap 95% CIs
+  ensemble (Qwen3.8-27B, MedGemma-27B, Phi4-14B, Mistral-Small-3.2-24B), with bootstrap 95% CIs
   per dimension.
 - 8-criteria pairwise selection (AB + BA counterbalanced per judge,
   plurality vote across judges) as full win / tie / loss counts.

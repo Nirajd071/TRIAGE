@@ -103,10 +103,10 @@ class TestConfig:
         monkeypatch.delenv("JUDGE_ENSEMBLE", raising=False)
         monkeypatch.delenv("JUDGE_MODEL_INDEX", raising=False)
         assert judge_ensemble_specs() == [
-            ("ollama", "qwen3:14b-q4_K_M"),
-            ("ollama", "gemma3:12b-it-q4_K_M"),
+            ("ollama", "qwen3.8:27b-q4_K_M"),
+            ("ollama", "medgemma:27b-it-q4_K_M"),
             ("ollama", "phi4:14b-q4_K_M"),
-            ("ollama", "mistral:7b-instruct-v0.3-q4_K_M"),
+            ("ollama", "mistral-small3.2:24b-instruct-2506-q4_K_M"),
         ]
 
     def test_invalid_judge_spec(self, monkeypatch):

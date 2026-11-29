@@ -416,7 +416,7 @@ LLM_OLLAMA_TIMEOUT_S = float(os.getenv("LLM_OLLAMA_TIMEOUT_S", "600"))
 # Graph Expansion
 GRAPH_HOP_DEPTH = 2
 MAX_NEIGHBORS_PER_HOP = 50
-MAX_EVIDENCE_ITEMS = 8
+MAX_EVIDENCE_ITEMS = 5
 EVIDENCE_WORD_BUDGET = 350
 
 # Vanilla Baseline
@@ -429,13 +429,6 @@ BM25_B = 0.75
 BM25_INDEX_DIR = DATA_DIR / "bm25"
 BM25_INDEX_PATH = BM25_INDEX_DIR / "bm25_index.pkl"
 HYBRID_BM25_WEIGHT = 0.5
-
-# Canonical System Names for Papers / Reports / Benchmarks
-BASELINE_SYSTEM_NAME = "Llama-3.1-8B-Instruct (Zero-Retrieval / Closed-Book)"
-VANILLA_SYSTEM_NAME = "Vanilla Dense RAG (PubMedBERT + Llama-3.1-8B)"
-BM25_SYSTEM_NAME = "BM25 Lexical RAG (Llama-3.1-8B)"
-HYBRID_SYSTEM_NAME = "Hybrid BM25+Dense RAG (Llama-3.1-8B)"
-HCAD_SYSTEM_NAME = "HCAD-RAG (Full Proposed Architecture)"
 
 # LLM Configuration (pure local Ollama; no remote LLM APIs)
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "ollama")
@@ -468,14 +461,28 @@ HF_TOKEN = os.getenv("HF_TOKEN", "")  # Hub downloads (SapBERT/S-PubMedBert) sti
 WANDB_PROJECT = os.getenv("WANDB_PROJECT", "hcad-rag")
 WANDB_ENTITY = os.getenv("WANDB_ENTITY") or None
 WANDB_MODE = os.getenv("WANDB_MODE", "online")
-# Generator: Llama-3.1-8B-Instruct, 4-bit (Q4_K_M, ~4.9 GB). Explicit quant
-# tag (identical weights to Ollama's default "llama3.1:8b"), so the
-# quantization is pinned instead of depending on Ollama's default tag.
-LLM_MODEL = "llama3.1:8b-instruct-q4_K_M"
-# Untagged spelling accepted as an alias of LLM_MODEL.
-LLM_MODEL_ALIASES = ("llama3.1:8b",)
-# Base-paper Fig. 3 parity: evaluate augmentation generality across generators.
-BENCHMARK_GENERATORS = [LLM_MODEL]  # e.g. ["llama3.1:8b", "qwen3:14b", "deepseek-r1:8b"]
+# Generator resolved from src/generator_models.py:
+#   GENERATOR_OLLAMA_MODEL / LLM_MODEL (exact tag) > GENERATOR_MODEL_INDEX (0..3) > llama3.1:8b-instruct-q4_K_M.
+from src.generator_models import (
+    baseline_labels as _baseline_labels,
+    find_generator_model as _find_generator,
+    generator_aliases as _generator_aliases,
+    resolve_generator_ollama_model as _resolve_generator,
+)
+
+LLM_MODEL = _resolve_generator()
+LLM_MODEL_ALIASES = _generator_aliases(LLM_MODEL)
+BENCHMARK_GENERATORS = [LLM_MODEL]  # 0..3 resolved via src/generator_models.py
+
+# Canonical System Names derived dynamically from the active generator.
+BASELINE_LABEL, BASELINE_SHORT_LABEL = _baseline_labels(LLM_MODEL)
+_GEN_INFO = _find_generator(LLM_MODEL)
+_GEN_SHORT = _GEN_INFO.short_name if _GEN_INFO is not None else LLM_MODEL.split(":")[0]
+BASELINE_SYSTEM_NAME = BASELINE_LABEL
+VANILLA_SYSTEM_NAME = f"Vanilla Dense RAG (PubMedBERT + {_GEN_SHORT})"
+BM25_SYSTEM_NAME = f"BM25 Lexical RAG ({_GEN_SHORT})"
+HYBRID_SYSTEM_NAME = f"Hybrid BM25+Dense RAG ({_GEN_SHORT})"
+HCAD_SYSTEM_NAME = "HCAD-RAG (Full Proposed Architecture)"
 LLM_TEMPERATURE = 0.1
 LLM_MAX_TOKENS = 1024
 ENABLE_FEW_SHOT = False  # zero-shot default; opt into few-shot explicitly
@@ -549,10 +556,8 @@ RANDOM_SEED = 42
 # so a table and the figure drawn from it can never disagree on a name.
 # ---------------------------------------------------------------------------
 
-# The generic "Baseline LLM" term is retired: the closed-book arm is the
-# generator itself with retrieval removed.
-BASELINE_LABEL = "Llama-3.1-8B-Instruct (Zero-Retrieval / Closed-Book)"
-BASELINE_SHORT_LABEL = "Llama-3.1-8B (Closed-Book)"
+# Closed-book label is derived dynamically from the active generator above
+# (BASELINE_LABEL, BASELINE_SHORT_LABEL); legacy checkpoints map cleanly.
 
 ARM_LABELS = {
     "closed_book": BASELINE_LABEL,

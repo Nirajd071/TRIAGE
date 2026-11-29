@@ -113,25 +113,44 @@ def load_results(path: Path) -> Dict[str, Any]:
     return normalize_results(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
+def _is_closed_book_label(label: str) -> bool:
+    return (
+        label == BASELINE_LABEL
+        or label.endswith(" (Zero-Retrieval / Closed-Book)")
+        or label == "Baseline LLM"
+    )
+
+
 def _systems_present(scores: Dict[str, Any], context: str) -> List[str]:
     """Core-arm gate + canonical ordering of the arms present."""
-    missing = [s for s in CORE_SYSTEMS if s not in scores]
+    has_closed_book = any(_is_closed_book_label(s) for s in scores)
+    required = [ARM_LABELS["dense"], ARM_LABELS["hcad"]]
+    missing = ([] if has_closed_book else [BASELINE_LABEL]) + [
+        s for s in required if s not in scores
+    ]
     if missing:
         raise ValueError(
             f"Core-arm protocol violated in {context}: missing systems {missing}. "
             f"Every figure must include {CORE_SYSTEMS}; refusing to draw a "
             "reduced comparison."
         )
-    ordered = [s for s in SYSTEM_ORDER if s in scores]
+    cb_labels = [s for s in scores if _is_closed_book_label(s) and s not in SYSTEM_ORDER]
+    ordered = cb_labels + [s for s in SYSTEM_ORDER if s in scores]
     return ordered + [s for s in scores if s not in ordered]
 
 
 def _style(label: str) -> Dict[str, str]:
+    if _is_closed_book_label(label):
+        return SYSTEM_STYLE[BASELINE_LABEL]
     return SYSTEM_STYLE.get(label, {"color": "#444444", "marker": "o", "linestyle": "-"})
 
 
 def _short(label: str) -> str:
-    return SHORT.get(label, label)
+    if label in SHORT:
+        return SHORT[label]
+    if label.endswith(" (Zero-Retrieval / Closed-Book)"):
+        return f"{label[: -len(' (Zero-Retrieval / Closed-Book)')]} (Closed-Book)"
+    return label
 
 
 def _save(fig, name: str, figures_dir: Optional[Path] = None) -> Path:
@@ -280,7 +299,8 @@ def plot_latency_performance(results: dict, figures_dir: Optional[Path] = None):
     systems = _systems_present(scores, "latency trade-off")
     breakdown = results.get("latency_breakdown") or {}
     lat = dict(results.get("retrieval_latency_seconds", {}))
-    lat.setdefault(BASELINE_LABEL, 0.0)
+    cb_label = next((s for s in systems if _is_closed_book_label(s)), BASELINE_LABEL)
+    lat.setdefault(cb_label, 0.0)
     fig, ax = plt.subplots(figsize=(8, 5.5))
     for sys_name in systems:
         if sys_name not in lat:
@@ -304,8 +324,14 @@ def plot_latency_breakdown(results: dict, figures_dir: Optional[Path] = None):
     breakdown = results.get("latency_breakdown") or {}
     if not breakdown:
         return None
-    systems = [s for s in SYSTEM_ORDER if s in breakdown] + \
-        [s for s in breakdown if s not in SYSTEM_ORDER]
+    cb_in_scores = [
+        s for s in (results.get("scoring_based_assessment") or {})
+        if _is_closed_book_label(s) and s not in SYSTEM_ORDER
+    ]
+    cb_in_bk = [s for s in breakdown if _is_closed_book_label(s) and s not in SYSTEM_ORDER]
+    order = list(dict.fromkeys(cb_in_bk + cb_in_scores + SYSTEM_ORDER))
+    systems = [s for s in order if s in breakdown] + \
+        [s for s in breakdown if s not in order]
     ret = [(breakdown[s]["retrieval_seconds_per_question"] or {}).get("mean") or 0.0 for s in systems]
     gen = [(breakdown[s]["generation_seconds"] or {}).get("mean") or 0.0 for s in systems]
     fig, ax = plt.subplots(figsize=(max(7, 1.3 * len(systems) + 3), 4.8))
@@ -328,10 +354,11 @@ def plot_citation_grounding(results: dict, figures_dir: Optional[Path] = None):
     if not citations:
         return None
     systems = _systems_present(scores, "citation grounding")
-    if BASELINE_LABEL not in citations:
+    cb_label = next((s for s in systems if _is_closed_book_label(s)), BASELINE_LABEL)
+    if cb_label not in citations:
         n_baseline = (next(iter(citations.values()), {}) or {}).get("n_answers", 0)
-        citations[BASELINE_LABEL] = {"n_answers_with_citations": 0, "n_answers": n_baseline,
-                                     "total_citations": 0, "mean_precision": None}
+        citations[cb_label] = {"n_answers_with_citations": 0, "n_answers": n_baseline,
+                               "total_citations": 0, "mean_precision": None}
     systems = [s for s in systems if s in citations]
     coverage, totals, precisions = [], [], []
     for sys_name in systems:

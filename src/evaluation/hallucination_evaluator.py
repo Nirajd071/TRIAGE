@@ -200,7 +200,9 @@ class HallucinationEvaluator:
                 except json.JSONDecodeError:
                     continue
                 if (row.get("seed") == seed and row.get("n_requested") == num_samples
-                        and row.get("classifier_model") == model_name):
+                        and row.get("classifier_model") == model_name
+                        and (eval_mode != "system_answers"
+                             or row.get("system_model", LLM_MODEL) == LLM_MODEL)):
                     done[row["sample_index"]] = row
 
         # Bounded calls: the module-level ollama.chat has NO timeout, so a
@@ -292,8 +294,9 @@ class HallucinationEvaluator:
                     row = {"sample_index": sample_index, "difficulty": difficulty,
                            "predictions": predictions, "actual": [False, True]}
                 if sample_index not in done:
+                    extra = {"system_model": LLM_MODEL} if eval_mode == "system_answers" else {}
                     ckpt.write(json.dumps({**row, "seed": seed, "n_requested": num_samples,
-                                           "classifier_model": model_name}) + "\n")
+                                           "classifier_model": model_name, **extra}) + "\n")
                     ckpt.flush()
 
                 for predicted_hallu, actual_hallu in zip(row["predictions"], row["actual"]):

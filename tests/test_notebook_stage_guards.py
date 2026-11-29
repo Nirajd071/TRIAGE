@@ -30,14 +30,14 @@ def test_notebook_checks_long_running_commands_and_full_test_suite():
     assert "hub-eval" in src[16]
 
 
-def test_settings_cell_exposes_only_the_judge_index():
+def test_settings_cell_exposes_generator_and_judge_indices():
     settings = _sources()[1]
     assert settings.startswith("# 0. EXPERIMENT SETTINGS")
     editable, _, fixed = settings.partition("Do NOT edit below this line.")
     assignments = re.findall(r"(?m)^([A-Z][A-Z0-9_]*) = ", editable)
-    assert assignments == ["JUDGE_MODEL_INDEX"]
+    assert assignments == ["GENERATOR_MODEL_INDEX", "JUDGE_MODEL_INDEX"]
     for const in ("JUDGE_QUANT = 'q4_K_M'", "N_SAMPLES = 30",
-                  "GENERATOR_TAG = 'llama3.1:8b-instruct-q4_K_M'",
+                  "_GENERATOR_TAGS = (",
                   "OLLAMA_KV_CACHE_TYPE = 'q8_0'"):
         assert const in fixed
 
@@ -45,26 +45,37 @@ def test_settings_cell_exposes_only_the_judge_index():
 def test_settings_cell_validates_the_index():
     settings = _sources()[1]
 
-    def run(value):
+    def run(value, gen_value="0"):
         code = re.sub(r"(?m)^JUDGE_MODEL_INDEX = 0$", f"JUDGE_MODEL_INDEX = {value}",
                       settings, count=1)
+        code = re.sub(r"(?m)^GENERATOR_MODEL_INDEX = 0$", f"GENERATOR_MODEL_INDEX = {gen_value}",
+                      code, count=1)
         ns = {}
         exec(code, ns)
-        return ns["JUDGE_INDICES"]
+        return ns["GENERATOR_INDEX"], ns["JUDGE_INDICES"]
 
-    assert run("2") == [2]
-    assert run("[0, 3]") == [0, 3]
+    assert run("2")[1] == [2]
+    assert run("[0, 3]")[1] == [0, 3]
+    assert run("0", "2") == (2, [0])
     for bad in ("True", "'2'", "[1, 1]", "[0, 1, 2]", "[]"):
         try:
             run(bad)
         except (TypeError, ValueError):
             continue
         raise AssertionError(f"settings cell accepted JUDGE_MODEL_INDEX = {bad}")
+    for bad_gen in ("True", "'1'", "4", "-1"):
+        try:
+            run("0", bad_gen)
+        except (TypeError, ValueError):
+            continue
+        raise AssertionError(f"settings cell accepted GENERATOR_MODEL_INDEX = {bad_gen}")
 
 
 def test_ollama_cell_uses_registry_quantized_tags_and_memory_guards():
     src = _sources()
     ollama, env = src[5], src[6]
+    assert "gm.parse_generator_index(GENERATOR_INDEX)" in ollama
+    assert "gm.resolve_generator_tag(GENERATOR_INDEX)" in ollama
     assert "jm.parse_indices(JUDGE_INDICES)" in ollama
     assert "jm.resolve_judge_tag(i, JUDGE_QUANT)" in ollama
     assert "pull_with_retry(GENERATOR_TAG" in ollama
@@ -73,7 +84,8 @@ def test_ollama_cell_uses_registry_quantized_tags_and_memory_guards():
     assert "100% GPU" in ollama
     # no hard-coded unquantized judge pulls
     assert "'pull', 'gemma2:9b'" not in ollama and "'pull', 'qwen2.5:14b'" not in ollama
-    # .env carries the index, never a hard-coded ensemble
+    # .env carries the indices, never a hard-coded ensemble
+    assert "GENERATOR_MODEL_INDEX=" in env
     assert "JUDGE_MODEL_INDEX=" in env and "JUDGE_ENSEMBLE=" not in env
     assert "judge_ensemble_specs" in env and "GENERATOR_TAG" in env
 

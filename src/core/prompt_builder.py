@@ -232,6 +232,14 @@ class PromptBuilder:
             f"  {letter}: {text}" for letter, text in sorted(options.items())
         )
 
+        letters = sorted(str(k).strip().upper() for k in options.keys())
+        if len(letters) > 1:
+            letter_choice = ", ".join(letters[:-1]) + f", or {letters[-1]}"
+        elif letters:
+            letter_choice = letters[0]
+        else:
+            letter_choice = "A, B, C, or D"
+
         if contexts:
             context_block = self.format_contexts_block(contexts)
             user_content = (
@@ -241,14 +249,14 @@ class PromptBuilder:
                 "Based on the provided context and your clinical knowledge, "
                 "select the single best answer. If the context does not directly answer the question, "
                 "rely on your medical expertise. "
-                "Reply with ONLY the letter of the correct answer (A, B, C, or D)."
+                f"Reply with ONLY the letter of the correct answer ({letter_choice})."
             )
         else:
             user_content = (
                 f"Question:\n{question}\n\n"
                 f"Options:\n{options_text}\n\n"
                 "Select the single best answer. "
-                "Reply with ONLY the letter of the correct answer (A, B, C, or D)."
+                f"Reply with ONLY the letter of the correct answer ({letter_choice})."
             )
 
         if few_shot:
@@ -265,8 +273,8 @@ class PromptBuilder:
             return messages
 
         system = (
-            "You are a medical expert answering USMLE-style multiple choice questions. "
-            "Respond with only a single letter: A, B, C, or D."
+            "You are a medical expert answering clinical multiple choice questions. "
+            f"Respond with only a single letter: {letter_choice}."
         )
 
         return [

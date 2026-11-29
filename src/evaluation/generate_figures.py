@@ -95,12 +95,18 @@ def write_table(rows: List[Dict[str, Any]], columns: Sequence[str], name: str,
 # Row builders (each is the single source for one table + its figure)
 # ---------------------------------------------------------------------------
 
+def _ordered_systems(mapping: Dict[str, Any]) -> List[str]:
+    cb = [s for s in mapping if plots._is_closed_book_label(s) and s not in plots.SYSTEM_ORDER]
+    known = [s for s in plots.SYSTEM_ORDER if s in mapping]
+    rest = [s for s in mapping if s not in cb and s not in plots.SYSTEM_ORDER]
+    return cb + known + rest
+
+
 def score_rows(results: Dict[str, Any]) -> List[Dict[str, Any]]:
     scores = results.get("scoring_based_assessment") or {}
     cis = results.get("scoring_confidence_intervals") or {}
     rows = []
-    for system in [s for s in plots.SYSTEM_ORDER if s in scores] + \
-            [s for s in scores if s not in plots.SYSTEM_ORDER]:
+    for system in _ordered_systems(scores):
         row: Dict[str, Any] = {"system": system}
         for d in DIMS:
             row[d] = round(float(scores[system].get(d, 0.0)), 2)
@@ -176,8 +182,7 @@ def latency_rows(results: Dict[str, Any]) -> List[Dict[str, Any]]:
 
     def ms(x):
         return (x or {}).get("mean"), (x or {}).get("std")
-    for system in [s for s in plots.SYSTEM_ORDER if s in lb] + \
-            [s for s in lb if s not in plots.SYSTEM_ORDER]:
+    for system in _ordered_systems(lb):
         v = lb[system]
         r_m, r_s = ms(v.get("retrieval_seconds_per_question"))
         g_m, g_s = ms(v.get("generation_seconds"))

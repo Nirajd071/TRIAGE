@@ -335,6 +335,7 @@ def _load_mirage_samples(n_per_dataset: int = 50) -> List[Dict[str, Any]]:
             "dataset": "MedQA-USMLE",
             "question": f"{row['question']}\n\nOptions:\n{opt_str}\nAnswer with the single option letter (A, B, C, or D).",
             "retrieval_query": row["question"],
+            "options": dict(opts),
             "gold_letter": str(row["answer_idx"]).strip().upper(),
         })
 
@@ -351,6 +352,7 @@ def _load_mirage_samples(n_per_dataset: int = 50) -> List[Dict[str, Any]]:
                 "Answer with the single option letter (A, B, or C)."
             ),
             "retrieval_query": row["question"],
+            "options": {"A": "yes", "B": "no", "C": "maybe"},
             "gold_letter": gold,
         })
     return items
@@ -366,6 +368,7 @@ def run_mirage_benchmark(
     """Evaluate end-to-end MCQ accuracy on MedQA-USMLE + PubMedQA."""
     from src.baselines.baseline_llm import _extract_answer_letter
     from src.core.llm_client import UnifiedLLMClient
+    from src.core.prompt_builder import PromptBuilder
     from src.evaluation.run_base_paper_benchmark import (
         _env_overrides,
         _hcad_config_id,
@@ -374,7 +377,8 @@ def run_mirage_benchmark(
 
     samples = _load_mirage_samples(n_per_dataset=n_per_dataset)
     built = build_arms(arms)
-    llm = llm_client or UnifiedLLMClient(model=LLM_MODEL, temperature=0.0, max_tokens=96)
+    llm = llm_client or UnifiedLLMClient(model=LLM_MODEL, temperature=0.0, max_tokens=160)
+    prompt_builder = PromptBuilder()
     cfg_id = _hcad_config_id()
 
     ckpt = checkpoint_path or (RESULTS_DIR / "mirage_checkpoint.jsonl")
@@ -391,7 +395,8 @@ def run_mirage_benchmark(
             if (list(rec.get("arms", [])) == list(arms)
                     and rec.get("model", LLM_MODEL) == LLM_MODEL
                     and rec.get("n_per_dataset", n_per_dataset) == n_per_dataset
-                    and rec.get("hcad_config_id", cfg_id) == cfg_id):
+                    and rec.get("hcad_config_id", cfg_id) == cfg_id
+                    and rec.get("prompt_style") == "mcq"):
                 completed[rec["id"]] = rec
 
     with open(ckpt, "a", encoding="utf-8") as cf:
@@ -403,8 +408,15 @@ def run_mirage_benchmark(
                 arm = built[arm_id]
                 with _env_overrides(arm.env):
                     contexts = arm.retrieve(sample["retrieval_query"]) if arm.retrieve else []
-                    msgs = arm.build_messages(sample["question"], contexts)
-                raw = llm.chat(msgs, temperature=0.0, max_tokens=96)
+                    if sample.get("options"):
+                        msgs = prompt_builder.build_mcq_prompt(
+                            sample["retrieval_query"],
+                            sample["options"],
+                            contexts=contexts if arm.retrieve is not None else None,
+                        )
+                    else:
+                        msgs = arm.build_messages(sample["question"], contexts)
+                raw = llm.chat(msgs, temperature=0.0, max_tokens=160)
                 ret_abstained = bool(arm.retrieve is not None and len(contexts) == 0)
                 abstained = bool(_ABSTENTION_PAT.search(raw or ""))
                 pred = "X" if abstained else _extract_answer_letter(raw)
@@ -423,6 +435,7 @@ def run_mirage_benchmark(
                 "model": LLM_MODEL,
                 "n_per_dataset": n_per_dataset,
                 "hcad_config_id": cfg_id,
+                "prompt_style": "mcq",
                 "results": per_arm,
             }
             completed[sample["id"]] = rec

@@ -23,9 +23,11 @@ for _ in $(seq 1 30); do
     fi
     sleep 1
 done
-# 4-bit generator + 4-judge cross-vendor panel (src/config.LLM_MODEL + src/judge_models.py 0..3)
+# 4-bit generators (src/generator_models.py 0..3) + 4-judge panel (src/judge_models.py 0..3)
 for tag in \
     llama3.1:8b-instruct-q4_K_M \
+    gemma2:9b-instruct-q4_K_M \
+    granite3.3:8b \
     qwen3:14b-q4_K_M \
     gemma3:12b-it-q4_K_M \
     phi4:14b-q4_K_M \

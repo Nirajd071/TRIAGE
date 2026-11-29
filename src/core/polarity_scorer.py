@@ -125,13 +125,33 @@ def has_general_negation(text: str) -> bool:
 
 
 def extract_exclusion_terms(query: str) -> list[str]:
-    """Return non-stopword content terms targeted by exclusion phrases in *query*."""
+    """Return non-stopword content terms targeted by exclusion phrases in *query*.
+
+    Tokens that also appear in the positive (pre-exclusion) portion of the query
+    (e.g. shared entity nouns like "rett" / "syndrome" in "atypical Rett
+    syndrome, but not in those with typical Rett syndrome") are excluded so a
+    comparative clause never penalizes the primary subject entity.
+    """
+    q_str = query or ""
+    matches = list(_EXCLUSION_CLAUSE_RE.finditer(q_str))
+    if not matches:
+        return []
+    pos_prefix = q_str[: matches[0].start()].lower()
+    pos_tokens = {
+        tok for tok in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", pos_prefix)
+        if len(tok) >= 3 and tok not in _CONTENT_STOPWORDS
+    }
     terms: list[str] = []
     seen: set[str] = set()
-    for match in _EXCLUSION_CLAUSE_RE.finditer(query or ""):
+    for match in matches:
         span = match.group(1)
         for tok in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", span.lower()):
-            if len(tok) >= 3 and tok not in _CONTENT_STOPWORDS and tok not in seen:
+            if (
+                len(tok) >= 3
+                and tok not in _CONTENT_STOPWORDS
+                and tok not in pos_tokens
+                and tok not in seen
+            ):
                 seen.add(tok)
                 terms.append(tok)
     return terms
@@ -228,8 +248,21 @@ def polarity_adjustments(
                     elif aff_leak > neg_hit:
                         adj[i] += NEG_CONFLICT_PENALTY * min(1.0, aff_leak + 0.35)
             elif not q_neg and q_aff_toks:
+                rel = str((meta or {}).get("relation") or "").strip().lower()
+                is_neg_phenotype_question = (
+                    "?" in (query or "")
+                    and (
+                        rel == "disease_phenotype_negative"
+                        or bool(re.search(r"\blacks?\s+phenotype\b", doc_str, re.IGNORECASE))
+                    )
+                )
                 neg_only = c_neg_toks - c_aff_toks
-                if c_neg and (q_aff_toks & neg_only) and not (q_aff_toks & c_aff_toks):
+                if (
+                    not is_neg_phenotype_question
+                    and c_neg
+                    and (q_aff_toks & neg_only)
+                    and not (q_aff_toks & c_aff_toks)
+                ):
                     adj[i] += NEG_CONFLICT_PENALTY
 
     return adj

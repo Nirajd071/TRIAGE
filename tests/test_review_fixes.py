@@ -94,7 +94,13 @@ class TestStats:
 
 class TestConfig:
     def test_explicit_baseline_name(self):
-        assert BASELINE_LABEL == "Llama-3.1-8B-Instruct (Zero-Retrieval / Closed-Book)"
+        from src.generator_models import baseline_labels
+
+        assert BASELINE_LABEL.endswith(" (Zero-Retrieval / Closed-Book)")
+        assert BASELINE_LABEL != "Baseline LLM"
+        assert baseline_labels("llama3.1:8b-instruct-q4_K_M")[0] == (
+            "Llama-3.1-8B-Instruct (Zero-Retrieval / Closed-Book)"
+        )
         assert canonical_system_label("Baseline LLM") == BASELINE_LABEL
         assert canonical_system_label("Vanilla RAG") == ARM_LABELS["dense"]
         assert "Baseline LLM" not in ARM_LABELS.values()

@@ -42,16 +42,19 @@ def test_generator_index_validation_and_labels(monkeypatch):
 
 def test_config_resolves_generator_index_and_reloads_cleanly(monkeypatch):
     import src.config as cfg
+
     try:
-        monkeypatch.delenv("LLM_MODEL", raising=False)
-        monkeypatch.delenv("GENERATOR_OLLAMA_MODEL", raising=False)
-        monkeypatch.setenv("GENERATOR_MODEL_INDEX", "2")
-        importlib.reload(cfg)
-        assert cfg.LLM_MODEL == "mistral:7b-instruct-v0.3-q4_K_M"
-        assert cfg.BASELINE_LABEL == "Mistral-7B-Instruct-v0.3 (Zero-Retrieval / Closed-Book)"
-        assert cfg.MAX_EVIDENCE_ITEMS == 5
+        with monkeypatch.context() as mp:
+            mp.delenv("LLM_MODEL", raising=False)
+            mp.delenv("GENERATOR_OLLAMA_MODEL", raising=False)
+            mp.setenv("GENERATOR_MODEL_INDEX", "2")
+            importlib.reload(cfg)
+            assert cfg.LLM_MODEL == "mistral:7b-instruct-v0.3-q4_K_M"
+            assert cfg.BASELINE_LABEL == "Mistral-7B-Instruct-v0.3 (Zero-Retrieval / Closed-Book)"
+            assert cfg.MAX_EVIDENCE_ITEMS == 5
     finally:
-        monkeypatch.delenv("GENERATOR_MODEL_INDEX", raising=False)
+        # Reload after monkeypatch restores the caller's original env vars
+        # so global LEGACY_SYSTEM_LABELS / BASELINE_LABEL stay in sync.
         importlib.reload(cfg)
 
 

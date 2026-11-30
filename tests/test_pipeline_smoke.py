@@ -21,6 +21,7 @@ def _store_ready() -> bool:
 
 def test_hcad_retriever_components_load():
     """All HCAD components initialize without the heavy models."""
+    from src.config import MAX_EVIDENCE_ITEMS
     from src.core.statistical_filter import StatisticalFilter
     from src.core.decision_gate import DecisionGate
     from src.core.prompt_builder import PromptBuilder
@@ -28,7 +29,7 @@ def test_hcad_retriever_components_load():
     from src.core.fact_hypergraph import FactIndex
 
     gate = DecisionGate(use_jev=False, min_relevance_score=0.25, token_budget_words=350)
-    assert gate.max_evidence_items == 8
+    assert gate.max_evidence_items == MAX_EVIDENCE_ITEMS == 5
     messages = PromptBuilder().build_rag_prompt("q", [])
     assert messages[0]["role"] == "system"
 

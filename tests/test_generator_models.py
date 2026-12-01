@@ -157,6 +157,40 @@ def test_compare_generators_aggregates_per_generator_runs(tmp_path):
             },
         }), encoding="utf-8")
 
+    # Add full extended + ablation + mirage + medhallu test coverage
+    for idx, (tag, cb, dense, hcad) in enumerate([
+        ("llama3.1:8b-instruct-q4_K_M", 63.5, 72.0, 77.5),
+        ("gemma2:9b-instruct-q4_K_M", 68.0, 74.0, 79.2),
+    ]):
+        d = tmp_path / f"gen_{idx}"
+        data = json.loads((d / "base_paper_benchmark_results.json").read_text(encoding="utf-8"))
+        data["run_manifest"]["arms"].update({
+            "reranker": "Cross-Encoder Rerank RAG (MedCPT, top-5)",
+            "graphrag": "GraphRAG (PrimeKG 2-hop + Dense, top-5)",
+            "hcad_no_decoupling": "HCAD-RAG w/o Decoupling",
+        })
+        data["scoring_based_assessment"]["Cross-Encoder Rerank RAG (MedCPT, top-5)"] = {
+            "comprehensiveness": dense + 1, "diversity": dense - 6, "empowerment": dense + 1,
+            "logical": dense + 3, "readability": dense + 3, "overall_score": dense + 1,
+        }
+        data["scoring_based_assessment"]["GraphRAG (PrimeKG 2-hop + Dense, top-5)"] = {
+            "comprehensiveness": dense + 1.5, "diversity": dense - 5, "empowerment": dense + 1,
+            "logical": dense + 3, "readability": dense + 3, "overall_score": dense + 1.5,
+        }
+        data["scoring_based_assessment"]["HCAD-RAG w/o Decoupling"] = {
+            "comprehensiveness": hcad - 3, "diversity": hcad - 7, "empowerment": hcad - 2,
+            "logical": hcad - 1, "readability": hcad, "overall_score": hcad - 2.5,
+        }
+        (d / "base_paper_benchmark_results.json").write_text(json.dumps(data), encoding="utf-8")
+        (d / "mirage_benchmark.json").write_text(json.dumps({
+            "arms": {"closed_book": {"overall_accuracy": {"mean": 0.5}},
+                     "hcad": {"overall_accuracy": {"mean": 0.65}}}
+        }), encoding="utf-8")
+        (d / "hallucination").mkdir(exist_ok=True)
+        (d / "hallucination" / "medhallu_hcad-rag.json").write_text(
+            json.dumps({"overall": {"hallucination_rate": 0.12}}), encoding="utf-8"
+        )
+
     rows = compare_generator_sources(
         [tmp_path / "gen_0", tmp_path / "gen_1"],
         output_dir=tmp_path / "out",
@@ -165,9 +199,12 @@ def test_compare_generators_aggregates_per_generator_runs(tmp_path):
     assert len(rows) == 2
     assert rows[0]["delta_vs_dense"] == pytest.approx(5.5)
     assert rows[1]["delta_vs_dense"] == pytest.approx(5.2)
+    assert rows[0]["graphrag"] == pytest.approx(73.5)
     assert (tmp_path / "out" / "table_generators_comparison.md").exists()
     assert (tmp_path / "figs" / "multi_generator_dimensions.png").exists()
     assert (tmp_path / "figs" / "multi_generator_overall.png").exists()
+    assert (tmp_path / "figs" / "multi_generator_ablations.png").exists()
+    assert (tmp_path / "figs" / "multi_generator_external.png").exists()
 
 
 def test_frozen_question_sets_are_valid_disjoint_and_wired_in_notebook():

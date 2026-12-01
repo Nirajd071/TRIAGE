@@ -253,6 +253,36 @@ def plot_polarity(rows: List[Dict[str, Any]], k: int, figures_dir: Path) -> Opti
     return plots._save(fig, "polarity_benchmark.png", figures_dir)
 
 
+def plot_external_benchmarks(ext_rows: List[Dict[str, Any]], figures_dir: Path) -> Optional[Path]:
+    """Summary bar chart for NevIR, ExcluIR, and MIRAGE (MedQA + PubMedQA)."""
+    if not ext_rows:
+        return None
+    benchmarks = list(dict.fromkeys(r["benchmark"] for r in ext_rows))
+    plt = plots.plt
+    fig, axes = plt.subplots(1, len(benchmarks), figsize=(5.2 * len(benchmarks), 4.2))
+    if len(benchmarks) == 1:
+        axes = [axes]
+    palette = {
+        "closed_book": "#7f7f7f", "bm25": "#E69F00", "dense": "#0072B2",
+        "hybrid": "#56B4E9", "reranker": "#332288", "rel_prefix": "#AA4499",
+        "graphrag": "#117733", "hcad": "#009E73",
+    }
+    for ax, bname in zip(axes, benchmarks):
+        sub = [r for r in ext_rows if r["benchmark"] == bname]
+        arms = [r["arm"] for r in sub]
+        vals = [float(r["score"]) * 100.0 for r in sub]
+        cols = [palette.get(a, "#666666") for a in arms]
+        bars = ax.bar(arms, vals, color=cols)
+        ax.bar_label(bars, fmt="%.1f", fontsize=7.5, padding=2)
+        ax.set_ylim(0, 105)
+        ax.set_ylabel("Accuracy (%)")
+        ax.set_title(f"{bname} ({sub[0]['metric']})")
+        plt.setp(ax.get_xticklabels(), rotation=22, ha="right", fontsize=8)
+        ax.grid(axis="y", alpha=0.25, linestyle="--")
+    fig.suptitle("External Polarity, Exclusion, and Clinical MCQ Benchmarks")
+    return plots._save(fig, "external_benchmarks.png", figures_dir)
+
+
 def plot_methodology(figures_dir: Path, results: Optional[Dict[str, Any]] = None) -> Path:
     """Publication 5-stage methodology diagram from ``PIPELINE_STAGES``.
 
@@ -445,6 +475,33 @@ def generate_all(results_path: Optional[Path] = None, polarity_path: Optional[Pa
     if hallu_rows:
         write_table(hallu_rows, ["system", "mode", "n", "f1", "hallucination_rate", "accuracy"],
                     "table8_medhallu", tables_dir, "MedHallu evaluation")
+
+    ext_root = Path(results_path).parent if results_path else RESULTS_DIR
+    ext_rows: List[Dict[str, Any]] = []
+    for fname, bname, metric_key in (
+        ("nevir_benchmark.json", "NevIR", "pair_accuracy"),
+        ("excluir_benchmark.json", "ExcluIR", "exclusion_accuracy"),
+        ("mirage_benchmark.json", "MIRAGE", "overall_accuracy"),
+    ):
+        ep = ext_root / fname
+        if not ep.exists():
+            continue
+        ed = json.loads(ep.read_text(encoding="utf-8"))
+        for arm_id, arm_res in (ed.get("arms") or {}).items():
+            val = (arm_res.get(metric_key) or {}).get("mean")
+            if val is not None:
+                ext_rows.append({
+                    "benchmark": bname,
+                    "metric": metric_key,
+                    "arm": arm_id,
+                    "score": round(float(val), 4),
+                })
+    if ext_rows:
+        write_table(ext_rows, ["benchmark", "metric", "arm", "score"],
+                    "table9_external", tables_dir, "External benchmark summary (NevIR, ExcluIR, MIRAGE)")
+        efig = plot_external_benchmarks(ext_rows, figures_dir)
+        if efig:
+            manifest["figures"]["external_benchmarks"] = str(efig)
 
     manifest["figures"]["methodology_pipeline"] = str(plot_methodology(figures_dir, results))
 

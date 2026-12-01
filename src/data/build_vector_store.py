@@ -275,28 +275,20 @@ def ingest_clinical_chunks(
     chunks_path: Optional[Path] = None,
     batch_size: int = 256,
     max_chunks: Optional[int] = None,
+    source_tag: str = "pmc",
 ) -> int:
     """
-    Ingest pre-processed PMC clinical text chunks into ChromaDB.
+    Ingest pre-processed PMC or textbook clinical chunks into ChromaDB.
 
-    Reads chunks.jsonl and meta.jsonl, embeds each chunk with S-PubMedBERT,
-    and stores in the same ChromaDB collection with doc_type='clinical_text'.
-
-    Args:
-        collection: ChromaDB collection (loaded if None).
-        chunks_path: Path to chunks.jsonl. Defaults to PROCESSED_DATA_DIR/chunks.jsonl.
-        batch_size: Embedding batch size.
-        max_chunks: Limit number of chunks (None = all).
-
-    Returns:
-        Number of chunks ingested.
+    Reads JSONL records (with ``text``, ``doc_id``, ``chunk_id``, optional
+    ``source``), embeds each chunk with S-PubMedBERT, and upserts into
+    ChromaDB with ``doc_type='clinical_text'``.
     """
     import json as _json
-    from sentence_transformers import SentenceTransformer
 
     chunks_path = chunks_path or (PROCESSED_DATA_DIR / "chunks.jsonl")
     if not chunks_path.exists():
-        logger.warning(f"chunks.jsonl not found at {chunks_path}. Skipping clinical text ingestion.")
+        logger.warning(f"chunks file not found at {chunks_path}. Skipping clinical text ingestion.")
         return 0
 
     if collection is None:
@@ -308,7 +300,7 @@ def ingest_clinical_chunks(
     texts, ids, metadatas = [], [], []
     ingested = 0
 
-    with open(chunks_path) as f:
+    with open(chunks_path, encoding="utf-8") as f:
         for line_num, line in enumerate(f):
             if max_chunks and line_num >= max_chunks:
                 break
@@ -325,12 +317,14 @@ def ingest_clinical_chunks(
             chunk_id = chunk.get("chunk_id")
             if not isinstance(chunk_id, (int, float)):
                 chunk_id = line_num  # non-numeric chunk_id crashed ingestion
+            src_name = str(chunk.get("source") or source_tag or "pmc")
+            id_prefix = "tb" if src_name == "textbooks" else "pmc"
 
             texts.append(text)
-            ids.append(f"pmc_{doc_id.replace('/', '_')}_{chunk_id}")
+            ids.append(f"{id_prefix}_{doc_id.replace('/', '_')}_{int(chunk_id)}")
             metadatas.append({
                 "doc_type": "clinical_text",
-                "source": "pmc",
+                "source": src_name,
                 "doc_id": str(doc_id),
                 "chunk_id": int(chunk_id),
                 "head_name": "",

@@ -164,7 +164,11 @@ class DecisionGate:
 
         ordered = primary + deferred
         if group_kg_facts_enabled():
-            ordered = group_kg_facts(ordered)
+            grouped = group_kg_facts(ordered)
+            # Only adopt grouping when it leaves >= 2 items (or <= 1 existed);
+            # otherwise collapsing 5 facts into 1 short bullet starves smaller generators.
+            if len(grouped) >= min(len(ordered), 2):
+                ordered = grouped
 
         # Keep the combined prompt evidence within the configured word budget
         # (the same EVIDENCE_WORD_BUDGET the vanilla arm gets). An item that

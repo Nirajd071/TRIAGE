@@ -33,6 +33,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from src.config import (
     DEFAULT_EVAL_SAMPLES,
     FIGURES_DIR,
+    JUDGE_NUM_CTX,
+    JUDGE_OLLAMA_MODEL,
     RESULTS_DIR,
     LLM_MODEL,
     MEDHALLU_CONFIG_LABELED,
@@ -158,22 +160,6 @@ class HallucinationEvaluator:
             data = random.Random(seed).sample(data, num_samples)
 
         builder = PromptBuilder()
-        model_name = (
-            classifier_model
-            or getattr(system, "model_name", None)
-            or getattr(getattr(system, "llm", None), "model", None)
-            or getattr(system, "model", None)
-            or LLM_MODEL
-        )
-        # the system under test was previously
-        # NEVER invoked - the evaluator classified fixed gt/hallucinated
-        # answers with a raw ollama.chat() call, so every system sharing a
-        # base LLM received identical scores. Two modes now exist:
-        #   - "system_answers": the system generates answers to each question
-        #     (through its retrieval pipeline); each generated answer is then
-        #     classified - this measures RAG-mediated hallucination.
-        #   - "detector": legacy paired classification of gt/hallu answers -
-        #     this measures only the classifier LLM, and is labeled as such.
         rag_capable = hasattr(system, "retrieve_and_generate") and callable(
             getattr(system, "retrieve_and_generate")
         )
@@ -182,6 +168,19 @@ class HallucinationEvaluator:
             raise ValueError(f"Unknown MedHallu mode {eval_mode!r}")
         if eval_mode == "system_answers" and not rag_capable:
             raise ValueError("system_answers mode needs a system with retrieve_and_generate()")
+
+        if eval_mode == "system_answers":
+            # Measure RAG faithfulness with the fixed single judge so results
+            # are comparable across generators instead of self-graded.
+            model_name = classifier_model or JUDGE_OLLAMA_MODEL
+        else:
+            model_name = (
+                classifier_model
+                or getattr(system, "model_name", None)
+                or getattr(getattr(system, "llm", None), "model", None)
+                or getattr(system, "model", None)
+                or LLM_MODEL
+            )
         import ollama
 
         results_by_difficulty: dict[str, dict] = {
@@ -222,7 +221,7 @@ class HallucinationEvaluator:
                     response = _chat(
                         model=model_name,
                         messages=messages,
-                        options={"temperature": 0.0, "num_predict": 8},
+                        options={"temperature": 0.0, "num_predict": 16, "num_ctx": JUDGE_NUM_CTX},
                         **extra_kwargs,
                     )
                     content = response["message"]["content"] if isinstance(response, dict) else response.message.content
@@ -397,17 +396,19 @@ def main(argv=None) -> None:
                              "generate answers through that system")
     parser.add_argument("--n", type=int, default=DEFAULT_EVAL_SAMPLES)
     parser.add_argument("--seed", type=int, default=RANDOM_SEED)
-    parser.add_argument("--classifier-model", default=LLM_MODEL,
-                        help="ollama model used to label answers")
+    parser.add_argument("--classifier-model", default=None,
+                        help="ollama model used to label answers (default: active generator for detector, fixed judge for system_answers)")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
     from src.config import ARM_LABELS
 
     if args.system == "detector":
-        system, mode = SimpleNamespace(model=args.classifier_model), "detector"
-        name = f"detector_{args.classifier_model.replace(':', '-')}"
+        clf_model = args.classifier_model or LLM_MODEL
+        system, mode = SimpleNamespace(model=clf_model), "detector"
+        name = f"detector_{clf_model.replace(':', '-')}"
     else:
+        clf_model = args.classifier_model or JUDGE_OLLAMA_MODEL
         mode, name = "system_answers", ARM_LABELS[args.system]
         if args.system == "hcad":
             from src.core.hcad_retriever import HCADRetriever
@@ -421,7 +422,7 @@ def main(argv=None) -> None:
             system = SimpleNamespace(retrieve_and_generate=base.generate)
     result = HallucinationEvaluator().evaluate(system, num_samples=args.n, seed=args.seed,
                                                system_name=name, mode=mode,
-                                               classifier_model=args.classifier_model)
+                                               classifier_model=clf_model)
     out_path = result.get("output_path")
     if not out_path:
         raise RuntimeError(result.get("error", "MedHallu evaluation failed without output"))

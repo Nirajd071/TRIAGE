@@ -2,16 +2,17 @@
 Benchmark Runner - multi-judge, N-arm evaluation of HCAD-RAG.
 
 Arms (config.ARM_LABELS):
-  1. Llama-3.1-8B-Instruct (Zero-Retrieval / Closed-Book)
+  1. Closed-Book (<Active Generator> Zero-Retrieval / Closed-Book)
   2. BM25 RAG (top-5)
   3. Dense RAG (S-PubMedBERT, top-5)
   4. Hybrid BM25+Dense RAG (RRF, top-5)
   5. HCAD-RAG
-  + optional component ablations: w/o Decoupling, w/o Soft Gram-Schmidt,
-    w/o Decision Gate (``--ablations`` / BENCHMARK_ABLATIONS=1).
+  + optional extended baselines (reranker, graphrag) and component ablations:
+    w/o Decoupling, w/o Soft Gram-Schmidt, w/o Decision Gate, w/o Aniso
+    (``--ablations`` / BENCHMARK_ABLATIONS=1).
 
-Every arm uses the same generator (llama3.1:8b), prompt template and
-evidence budget; arms differ only in retrieval.
+Every arm uses the same generator (`src/generator_models.py`), prompt template
+and evidence budget; arms differ only in retrieval.
 
 Outputs (results/base_paper_benchmark_results.json):
 - 5-dimension rubric scores (0-100), consensus over a 4-judge local Ollama

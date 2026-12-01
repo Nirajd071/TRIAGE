@@ -154,5 +154,30 @@ class TestHallucinationEvaluator(unittest.TestCase):
             self.assertTrue(Path(result["output_path"]).exists())
             self.assertNotIn("/_", result["output_path"])
 
+    def test_system_answers_defaults_to_fixed_judge_not_generator(self):
+        from src.config import JUDGE_OLLAMA_MODEL
+
+        evaluator = HallucinationEvaluator()
+        evaluator._data = [
+            {"Question": "Q1", "Knowledge": ["K"], "Ground Truth": "G",
+             "Hallucinated Answer": "H", "Difficulty Level": "easy"}
+        ]
+        ollama = types.ModuleType("ollama")
+        ollama.chat = MagicMock(return_value={"message": {"content": "FAITHFUL"}})
+        system = SimpleNamespace(
+            model="gemma2:9b-instruct-q4_K_M",
+            retrieve_and_generate=lambda q: "answer",
+        )
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(
+            sys.modules, {"ollama": ollama}
+        ), patch(
+            "src.evaluation.hallucination_evaluator.TABLES_DIR", Path(temp_dir)
+        ), patch(
+            "src.evaluation.hallucination_evaluator.HALLU_DIR", Path(temp_dir) / "h"
+        ), patch("src.wandb_tracking.WANDB_MODE", "disabled"):
+            result = evaluator.evaluate(system, num_samples=None, system_name="HCAD-RAG")
+        self.assertEqual(result["classifier_model"], JUDGE_OLLAMA_MODEL)
+        self.assertEqual(ollama.chat.call_args.kwargs["model"], JUDGE_OLLAMA_MODEL)
+
 if __name__ == "__main__":
     unittest.main()

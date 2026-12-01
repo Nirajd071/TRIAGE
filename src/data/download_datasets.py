@@ -26,6 +26,7 @@ from src.config import (
     MEDHALLU_DATASET_ID,
     PRIMEKG_FILENAME,
     PRIMEKG_URL,
+    PROCESSED_DATA_DIR,
     RAW_DATA_DIR,
 )
 
@@ -192,31 +193,59 @@ def download_medhallu(force: bool = False) -> Path:
 
     return out_dir
 
+
+def download_textbooks(force: bool = False, max_rows: Optional[int] = None) -> Path:
+    """Download pre-chunked USMLE textbooks (``MedRAG/textbooks``) for MIRAGE retrieval."""
+    PROCESSED_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = PROCESSED_DATA_DIR / "textbook_chunks.jsonl"
+    if out_path.exists() and out_path.stat().st_size > 0 and not force:
+        logger.info("MedRAG textbooks already cached at %s - skipping.", out_path)
+        return out_path
+
+    from datasets import load_dataset  # type: ignore[import-untyped]
+
+    logger.info("Downloading MedRAG/textbooks from HuggingFace (split=train)...")
+    ds = load_dataset("MedRAG/textbooks", split="train")
+    total = len(ds) if max_rows is None else min(len(ds), max_rows)
+    tmp_path = out_path.with_suffix(".jsonl.part")
+    written = 0
+    with open(tmp_path, "w", encoding="utf-8") as fout:
+        for idx in range(total):
+            row = ds[idx]
+            text = (row.get("contents") or row.get("content") or "").strip()
+            if len(text) < 20:
+                continue
+            title = str(row.get("title") or "textbook").strip()
+            rec = {
+                "doc_id": f"tb_{title}_{row.get('id', idx)}",
+                "chunk_id": idx,
+                "title": title,
+                "source": "textbooks",
+                "text": text,
+            }
+            fout.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            written += 1
+    tmp_path.replace(out_path)
+    logger.info("MedRAG textbooks saved: %d chunks -> %s", written, out_path)
+    return out_path
+
+
 # Orchestrator
 
 def download_all(
     force: bool = False,
     only: Optional[str] = None,
+    include_textbooks: bool = False,
 ) -> dict[str, Path]:
-    """Download all (or a specific) dataset.
-
-    Args:
-        force: Re-download even if files already exist.
-        only:  If provided, only download the named dataset
-               (one of ``'primekg'``, ``'medhallu'``).
-
-    Returns:
-        Mapping of dataset name → output path.
-
-    Args (of ``only``):
-        one of ``'primekg'``, ``'medhallu'``, ``'pmc'``.
-    """
+    """Download all (or a specific) dataset."""
     from src.data.download_pmc import download_pmc as _download_pmc
     downloaders = {
         "primekg": download_primekg,
         "medhallu": download_medhallu,
         "pmc": _download_pmc,
     }
+    if include_textbooks or (only and only.lower() == "textbooks"):
+        downloaders["textbooks"] = download_textbooks
 
     if only is not None:
         key = only.lower()
@@ -253,7 +282,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--only",
-        choices=["primekg", "medhallu", "pmc"],
+        choices=["primekg", "medhallu", "pmc", "textbooks"],
         default=None,
         help="Download only the specified dataset.",
     )
@@ -262,8 +291,17 @@ if __name__ == "__main__":
         action="store_true",
         help="Re-download even if files already exist.",
     )
+    parser.add_argument(
+        "--include-textbooks",
+        action="store_true",
+        help="Also download MedRAG/textbooks (~126k USMLE textbook chunks).",
+    )
     args = parser.parse_args()
 
-    paths = download_all(force=args.force, only=args.only)
+    paths = download_all(
+        force=args.force,
+        only=args.only,
+        include_textbooks=args.include_textbooks,
+    )
     for dataset_name, path in paths.items():
         print(f"  {dataset_name}: {path}")

@@ -84,6 +84,8 @@ def _evidence_source(context: Dict[str, Any]) -> str:
     relation = meta.get("display_relation") or meta.get("relation") or ""
     if source == "nary_fact":
         label = "PrimeKG n-ary fact"
+    elif meta.get("source") == "textbooks":
+        return "Medical textbook"
     elif meta.get("doc_type") == "clinical_text" or meta.get("source") == "pmc":
         return "PubMed Central article"
     elif relation or source in ("graph", "graph_hyperedge"):

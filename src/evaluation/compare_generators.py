@@ -24,20 +24,33 @@ from src.evaluation import plots
 from src.generator_models import find_generator_model
 
 DIMS_5 = ("comprehensiveness", "diversity", "empowerment", "logical", "readability")
-ARM_KEYS = ("closed_book", "bm25", "dense", "hybrid", "hcad")
+ARM_KEYS = ("closed_book", "bm25", "dense", "hybrid", "reranker", "graphrag", "hcad")
+ABLATION_KEYS = ("hcad_no_decoupling", "hcad_no_gs", "hcad_no_gate", "hcad_no_aniso")
 ARM_DISPLAY = {
     "closed_book": "Closed-Book",
     "bm25": "BM25 RAG",
     "dense": "Dense RAG",
     "hybrid": "Hybrid RAG",
+    "reranker": "MedCPT-Rerank",
+    "graphrag": "GraphRAG",
     "hcad": "HCAD-RAG",
+    "hcad_no_decoupling": "w/o Decoupling",
+    "hcad_no_gs": "w/o Soft GS",
+    "hcad_no_gate": "w/o Gate",
+    "hcad_no_aniso": "w/o Aniso",
 }
 ARM_COLORS = {
     "closed_book": "#7f7f7f",
     "bm25": "#E69F00",
     "dense": "#0072B2",
     "hybrid": "#56B4E9",
+    "reranker": "#332288",
+    "graphrag": "#117733",
     "hcad": "#009E73",
+    "hcad_no_decoupling": "#CC79A7",
+    "hcad_no_gs": "#D55E00",
+    "hcad_no_gate": "#F0E442",
+    "hcad_no_aniso": "#882255",
 }
 
 
@@ -83,7 +96,13 @@ def summarize_generator_run(source: Path) -> Tuple[Dict[str, Any], Dict[str, Dic
         "bm25": arms_map.get("bm25", "BM25 RAG (top-5)"),
         "dense": arms_map.get("dense", "Dense RAG (S-PubMedBERT, top-5)"),
         "hybrid": arms_map.get("hybrid", "Hybrid BM25+Dense RAG (RRF, top-5)"),
+        "reranker": arms_map.get("reranker", "Cross-Encoder Rerank RAG (MedCPT, top-5)"),
+        "graphrag": arms_map.get("graphrag", "GraphRAG (PrimeKG 2-hop + Dense, top-5)"),
         "hcad": arms_map.get("hcad", "HCAD-RAG"),
+        "hcad_no_decoupling": arms_map.get("hcad_no_decoupling", "HCAD-RAG w/o Decoupling"),
+        "hcad_no_gs": arms_map.get("hcad_no_gs", "HCAD-RAG w/o Soft Gram-Schmidt"),
+        "hcad_no_gate": arms_map.get("hcad_no_gate", "HCAD-RAG w/o Decision Gate"),
+        "hcad_no_aniso": arms_map.get("hcad_no_aniso", "HCAD-RAG w/o Anisotropic Weighting"),
     }
 
     per_arm_dims: Dict[str, Dict[str, float]] = {}
@@ -103,6 +122,8 @@ def summarize_generator_run(source: Path) -> Tuple[Dict[str, Any], Dict[str, Dic
     bm25_score = _overall("bm25")
     dense_score = _overall("dense")
     hybrid_score = _overall("hybrid")
+    rerank_score = _overall("reranker")
+    graphrag_score = _overall("graphrag")
     hcad_score = _overall("hcad")
 
     sel = bp.get("selection_based_assessment") or {}
@@ -114,13 +135,23 @@ def summarize_generator_run(source: Path) -> Tuple[Dict[str, Any], Dict[str, Dic
     rq = (bp.get("retrieval_quality") or {}).get("systems") or {}
     hcad_rq = rq.get(resolved_labels["hcad"]) or {}
     hcad_recall = (hcad_rq.get("recall_at_k") or {}).get("mean")
+    cp = (bp.get("citation_precision") or {}).get(resolved_labels["hcad"]) or {}
+    hcad_cit_prec = cp.get("mean_precision")
 
     mir = _read_json_from_source(source, "mirage_benchmark.json") or {}
-    mir_hcad = ((mir.get("arms") or {}).get("hcad") or {}).get("overall_accuracy", {}).get("mean")
+    mir_arms = mir.get("arms") or {}
+    mir_cb = (mir_arms.get("closed_book") or {}).get("overall_accuracy", {}).get("mean")
+    mir_dense = (mir_arms.get("dense") or {}).get("overall_accuracy", {}).get("mean")
+    mir_graph = (mir_arms.get("graphrag") or {}).get("overall_accuracy", {}).get("mean")
+    mir_hcad = (mir_arms.get("hcad") or {}).get("overall_accuracy", {}).get("mean")
     pol = _read_json_from_source(source, "polarity_benchmark.json") or {}
     pol_hcad = ((pol.get("arms") or {}).get("hcad") or {}).get("pair_accuracy", {}).get("mean")
     med = _read_json_from_source(source, "hallucination/medhallu_hcad-rag.json") or {}
     med_hal = (med.get("overall") or {}).get("hallucination_rate")
+    from src.config import safe_artifact_slug
+    det_slug = safe_artifact_slug(gen_model)
+    med_det = _read_json_from_source(source, f"hallucination/medhallu_detector_{det_slug}.json") or {}
+    med_det_acc = (med_det.get("overall") or {}).get("accuracy")
 
     judges = [j.get("name") for j in (rm.get("judges") or []) if isinstance(j, dict)]
     summary = {
@@ -132,15 +163,27 @@ def summarize_generator_run(source: Path) -> Tuple[Dict[str, Any], Dict[str, Dic
         "bm25": bm25_score,
         "dense": dense_score,
         "hybrid": hybrid_score,
+        "reranker": rerank_score,
+        "graphrag": graphrag_score,
         "hcad": hcad_score,
+        "hcad_no_decoupling": _overall("hcad_no_decoupling"),
+        "hcad_no_gs": _overall("hcad_no_gs"),
+        "hcad_no_gate": _overall("hcad_no_gate"),
+        "hcad_no_aniso": _overall("hcad_no_aniso"),
         "delta_vs_closed_book": round(hcad_score - cb_score, 2) if (hcad_score is not None and cb_score is not None) else None,
         "delta_vs_dense": round(hcad_score - dense_score, 2) if (hcad_score is not None and dense_score is not None) else None,
+        "delta_vs_graphrag": round(hcad_score - graphrag_score, 2) if (hcad_score is not None and graphrag_score is not None) else None,
         "win_decisive_vs_cb_pct": _decisive("hcad_vs_closed_book"),
         "win_decisive_vs_dense_pct": _decisive("hcad_vs_dense"),
         "hcad_recall_at_5": round(float(hcad_recall), 3) if hcad_recall is not None else None,
+        "hcad_cit_prec": round(float(hcad_cit_prec), 3) if hcad_cit_prec is not None else None,
         "polarity_pair_acc": round(float(pol_hcad), 3) if pol_hcad is not None else None,
+        "mirage_cb_acc": round(float(mir_cb), 3) if mir_cb is not None else None,
+        "mirage_dense_acc": round(float(mir_dense), 3) if mir_dense is not None else None,
+        "mirage_graphrag_acc": round(float(mir_graph), 3) if mir_graph is not None else None,
         "mirage_hcad_acc": round(float(mir_hcad), 3) if mir_hcad is not None else None,
         "medhallu_hal_rate": round(float(med_hal), 3) if med_hal is not None else None,
+        "medhallu_det_acc": round(float(med_det_acc), 3) if med_det_acc is not None else None,
     }
     return summary, per_arm_dims
 
@@ -232,9 +275,11 @@ def plot_multi_generator_overall(
     gen_labels = [s["generator_short"] for s, _ in entries]
     width = 0.78 / n_arms
 
+    all_ys: List[float] = []
     for arm_idx, arm_key in enumerate(present_arms):
         xs = [g + (arm_idx - (n_arms - 1) / 2) * width for g in range(n_gen)]
         ys = [float(s.get(arm_key) or 0.0) for s, _ in entries]
+        all_ys.extend(y for y in ys if y > 0)
         is_hcad = arm_key == "hcad"
         bars = ax1.bar(
             xs, ys, width=width * 0.94, label=ARM_DISPLAY[arm_key],
@@ -242,25 +287,37 @@ def plot_multi_generator_overall(
             edgecolor="#1a1a1a" if is_hcad else "white",
             linewidth=0.9 if is_hcad else 0.5,
         )
-        ax1.bar_label(bars, fmt="%.1f", fontsize=6.5, fontweight="bold" if is_hcad else "normal", padding=2)
+        ax1.bar_label(bars, fmt="%.1f", fontsize=6.0 if n_arms > 5 else 6.5,
+                      fontweight="bold" if is_hcad else "normal", padding=2)
 
     ax1.set_xticks(range(n_gen))
     ax1.set_xticklabels(gen_labels, fontsize=9)
-    ax1.set_ylim(0, 105)
+    lo = max(0.0, min(all_ys) - 10.0) if all_ys else 0.0
+    hi = min(105.0, max(all_ys) + 8.0) if all_ys else 105.0
+    ax1.set_ylim(lo, hi)
     ax1.set_ylabel("Overall rubric score (0-100)")
     ax1.set_title("Overall score by generator")
-    ax1.legend(fontsize=7.5, ncol=2)
+    ax1.legend(fontsize=7.2, ncol=2)
     ax1.grid(axis="y", alpha=0.25, linestyle="--")
 
     xs_g = list(range(n_gen))
-    w2 = 0.34
+    has_graph = any(s.get("delta_vs_graphrag") is not None for s, _ in entries)
     d_cb = [float(s.get("delta_vs_closed_book") or 0.0) for s, _ in entries]
     d_den = [float(s.get("delta_vs_dense") or 0.0) for s, _ in entries]
-    b_cb = ax2.bar([x - w2 / 2 for x in xs_g], d_cb, width=w2, label="HCAD - Closed-Book", color="#009E73")
-    b_dn = ax2.bar([x + w2 / 2 for x in xs_g], d_den, width=w2, label="HCAD - Dense RAG", color="#0072B2")
+    if has_graph:
+        d_gr = [float(s.get("delta_vs_graphrag") or 0.0) for s, _ in entries]
+        w2 = 0.25
+        b_cb = ax2.bar([x - w2 for x in xs_g], d_cb, width=w2, label="HCAD - Closed-Book", color="#009E73")
+        b_dn = ax2.bar(xs_g, d_den, width=w2, label="HCAD - Dense RAG", color="#0072B2")
+        b_gr = ax2.bar([x + w2 for x in xs_g], d_gr, width=w2, label="HCAD - GraphRAG", color="#117733")
+        ax2.bar_label(b_gr, fmt="%+.1f", fontsize=7.0, padding=2)
+    else:
+        w2 = 0.34
+        b_cb = ax2.bar([x - w2 / 2 for x in xs_g], d_cb, width=w2, label="HCAD - Closed-Book", color="#009E73")
+        b_dn = ax2.bar([x + w2 / 2 for x in xs_g], d_den, width=w2, label="HCAD - Dense RAG", color="#0072B2")
     ax2.axhline(0.0, color="#333333", linewidth=0.9)
-    ax2.bar_label(b_cb, fmt="%+.1f", fontsize=7.5, padding=2)
-    ax2.bar_label(b_dn, fmt="%+.1f", fontsize=7.5, padding=2)
+    ax2.bar_label(b_cb, fmt="%+.1f", fontsize=7.0 if has_graph else 7.5, padding=2)
+    ax2.bar_label(b_dn, fmt="%+.1f", fontsize=7.0 if has_graph else 7.5, padding=2)
     ax2.set_xticks(xs_g)
     ax2.set_xticklabels(gen_labels, fontsize=9)
     ax2.set_ylabel("Score delta (points)")
@@ -269,6 +326,115 @@ def plot_multi_generator_overall(
     ax2.grid(axis="y", alpha=0.25, linestyle="--")
 
     return plots._save(fig, "multi_generator_overall.png", figures_dir)
+
+
+def plot_multi_generator_ablations(
+    entries: Sequence[Tuple[Dict[str, Any], Dict[str, Dict[str, float]]]],
+    figures_dir: Path,
+) -> Optional[Path]:
+    """Compare Full HCAD-RAG against component ablations across generators."""
+    abl_present = [
+        k for k in ABLATION_KEYS
+        if any(s.get(k) is not None for s, _ in entries)
+    ]
+    if not entries or not abl_present:
+        return None
+    arms_show = ["hcad", *abl_present]
+    plt = plots.plt
+    n_gen = len(entries)
+    n_arms = len(arms_show)
+    fig, ax = plt.subplots(figsize=(max(8.5, 2.4 * n_gen + 3.0), 4.8))
+    width = 0.78 / n_arms
+    gen_labels = [s["generator_short"] for s, _ in entries]
+    vals: List[float] = []
+    for idx, arm_key in enumerate(arms_show):
+        xs = [g + (idx - (n_arms - 1) / 2) * width for g in range(n_gen)]
+        ys = [float(s.get(arm_key) or 0.0) for s, _ in entries]
+        vals.extend(y for y in ys if y > 0)
+        is_full = arm_key == "hcad"
+        bars = ax.bar(
+            xs, ys, width=width * 0.94, label=ARM_DISPLAY[arm_key],
+            color=ARM_COLORS[arm_key], edgecolor="#1a1a1a" if is_full else "white",
+            linewidth=0.9 if is_full else 0.5,
+        )
+        ax.bar_label(bars, fmt="%.1f", fontsize=7.0, fontweight="bold" if is_full else "normal", padding=2)
+    ax.set_xticks(range(n_gen))
+    ax.set_xticklabels(gen_labels, fontsize=9)
+    if vals:
+        ax.set_ylim(max(0.0, min(vals) - 10.0), min(105.0, max(vals) + 8.0))
+    ax.set_ylabel("Overall rubric score (0-100)")
+    ax.set_title("HCAD-RAG Component Ablations Across Generators")
+    ax.legend(fontsize=8, ncol=min(5, len(arms_show)))
+    ax.grid(axis="y", alpha=0.25, linestyle="--")
+    return plots._save(fig, "multi_generator_ablations.png", figures_dir)
+
+
+def plot_multi_generator_external(
+    entries: Sequence[Tuple[Dict[str, Any], Dict[str, Dict[str, float]]]],
+    figures_dir: Path,
+) -> Optional[Path]:
+    """Compare MIRAGE MCQ accuracy and MedHallu outcomes across generators."""
+    has_mir = any(s.get("mirage_hcad_acc") is not None for s, _ in entries)
+    has_med = any(s.get("medhallu_hal_rate") is not None or s.get("medhallu_det_acc") is not None for s, _ in entries)
+    if not entries or (not has_mir and not has_med):
+        return None
+    plt = plots.plt
+    n_panels = int(has_mir) + int(has_med)
+    n_gen = len(entries)
+    fig, axes = plt.subplots(1, n_panels, figsize=(6.2 * n_panels, 4.6))
+    if n_panels == 1:
+        axes = [axes]
+    gen_labels = [s["generator_short"] for s, _ in entries]
+    xs = list(range(n_gen))
+    p_idx = 0
+    if has_mir:
+        ax = axes[p_idx]
+        p_idx += 1
+        mir_series = [
+            ("mirage_cb_acc", "Closed-Book", "#7f7f7f"),
+            ("mirage_dense_acc", "Dense RAG", "#0072B2"),
+            ("mirage_graphrag_acc", "GraphRAG", "#117733"),
+            ("mirage_hcad_acc", "HCAD-RAG", "#009E73"),
+        ]
+        mir_series = [(k, lbl, col) for k, lbl, col in mir_series if any(s.get(k) is not None for s, _ in entries)]
+        w = 0.78 / max(1, len(mir_series))
+        for i, (k, lbl, col) in enumerate(mir_series):
+            bars = ax.bar(
+                [x + (i - (len(mir_series) - 1) / 2) * w for x in xs],
+                [float(s.get(k) or 0.0) * 100.0 for s, _ in entries],
+                width=w * 0.94, label=lbl, color=col,
+            )
+            ax.bar_label(bars, fmt="%.1f", fontsize=7.0, padding=2)
+        ax.set_xticks(xs)
+        ax.set_xticklabels(gen_labels, fontsize=8.5)
+        ax.set_ylim(0, 100)
+        ax.set_ylabel("Accuracy (%)")
+        ax.set_title("MIRAGE (MedQA + PubMedQA)")
+        ax.legend(fontsize=7.5)
+        ax.grid(axis="y", alpha=0.25, linestyle="--")
+    if has_med:
+        ax = axes[p_idx]
+        med_series = [
+            ("medhallu_hal_rate", "HCAD Hallucination Rate (% ↓)", "#D55E00"),
+            ("medhallu_det_acc", "Detector Accuracy (% ↑)", "#0072B2"),
+        ]
+        med_series = [(k, lbl, col) for k, lbl, col in med_series if any(s.get(k) is not None for s, _ in entries)]
+        w = 0.68 / max(1, len(med_series))
+        for i, (k, lbl, col) in enumerate(med_series):
+            bars = ax.bar(
+                [x + (i - (len(med_series) - 1) / 2) * w for x in xs],
+                [float(s.get(k) or 0.0) * 100.0 for s, _ in entries],
+                width=w * 0.94, label=lbl, color=col,
+            )
+            ax.bar_label(bars, fmt="%.1f", fontsize=7.5, padding=2)
+        ax.set_xticks(xs)
+        ax.set_xticklabels(gen_labels, fontsize=8.5)
+        ax.set_ylim(0, 105)
+        ax.set_ylabel("Percentage (%)")
+        ax.set_title("MedHallu Benchmark")
+        ax.legend(fontsize=7.5)
+        ax.grid(axis="y", alpha=0.25, linestyle="--")
+    return plots._save(fig, "multi_generator_external.png", figures_dir)
 
 
 def compare_generator_sources(
@@ -284,7 +450,8 @@ def compare_generator_sources(
     if not rows:
         return rows
 
-    cols = [c for c in rows[0].keys() if c != "generator_short"]
+    cols = [c for c in rows[0].keys() if c != "generator_short"
+            and any(r.get(c) is not None for r in rows)]
     with open(out_dir / "table_generators_comparison.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         writer.writeheader()
@@ -301,6 +468,8 @@ def compare_generator_sources(
 
     plot_multi_generator_dimensions(entries, fig_dir)
     plot_multi_generator_overall(entries, fig_dir)
+    plot_multi_generator_ablations(entries, fig_dir)
+    plot_multi_generator_external(entries, fig_dir)
     return rows
 
 

@@ -23,12 +23,17 @@ def cmd_prepare(args):
     from src.data.build_vector_store import build_vector_store, ingest_clinical_chunks
 
     start = time.time()
+    include_textbooks = bool(
+        getattr(args, "include_textbooks", False)
+        or os.getenv("HCAD_INCLUDE_TEXTBOOKS", "0") == "1"
+    )
 
     # ── Step 1: Download all raw datasets ──────────────────────────
     print("\n" + "=" * 60)
     print("Step 1/5: Downloading datasets (PrimeKG, MedHallu, PMC)...")
     print("=" * 60)
-    paths = download_all()
+    dl_kwargs = {"include_textbooks": True} if include_textbooks else {}
+    paths = download_all(**dl_kwargs)
     if "primekg" not in paths:
         # PrimeKG is the substrate - nothing downstream works without it.
         raise RuntimeError("Dataset preparation incomplete - PrimeKG download failed")
@@ -49,7 +54,7 @@ def cmd_prepare(args):
     print("\n" + "=" * 60)
     print("Step 2/5: Preparing PMC clinical text chunks...")
     print("=" * 60)
-    from src.config import PROJECT_ROOT as CFG_ROOT
+    from src.config import PROJECT_ROOT as CFG_ROOT, PROCESSED_DATA_DIR, VECTORDB_DIR, BM25_INDEX_PATH
     chunks_path = CFG_ROOT / "data" / "processed" / "chunks.jsonl"
     if chunks_path.exists():
         print(f"  Chunks already exist at {chunks_path} - skipping.")
@@ -99,18 +104,31 @@ def cmd_prepare(args):
         'disease_phenotype_positive', 'disease_phenotype_negative',
         'drug_effect', 'disease_disease', 'drug_protein', 'disease_protein',
     }
-    col = build_vector_store(
-        max_rows=args.max_rows,
-        # Chroma add batch; the GPU encode batch inside is capped separately
-        # by EMBED_BATCH (default 128) so VRAM stays small alongside ollama.
-        batch_size=int(os.getenv("VECTOR_BATCH", "512")),
-        relation_filter=CLINICAL_RELATIONS,
-    )
-    print(f"  KG triples indexed: {col.count():,} documents")
+    chroma_exists = (VECTORDB_DIR / "chroma.sqlite3").exists()
+    if include_textbooks and chroma_exists and not getattr(args, "rebuild", False):
+        from src.data.build_vector_store import load_vector_store
+        col = load_vector_store()
+        print(f"  Reusing existing ChromaDB collection ({col.count():,} docs); appending textbooks...")
+    else:
+        col = build_vector_store(
+            max_rows=args.max_rows,
+            # Chroma add batch; the GPU encode batch inside is capped separately
+            # by EMBED_BATCH (default 128) so VRAM stays small alongside ollama.
+            batch_size=int(os.getenv("VECTOR_BATCH", "512")),
+            relation_filter=CLINICAL_RELATIONS,
+        )
+        print(f"  KG triples indexed: {col.count():,} documents")
 
     # Ingest clinical text chunks
-    n_chunks = ingest_clinical_chunks(collection=col, batch_size=int(os.getenv("VECTOR_BATCH", "512")))
+    vbatch = int(os.getenv("VECTOR_BATCH", "512"))
+    n_chunks = ingest_clinical_chunks(collection=col, batch_size=vbatch)
     print(f"  Clinical text chunks added: {n_chunks:,}")
+    if include_textbooks:
+        tb_path = PROCESSED_DATA_DIR / "textbook_chunks.jsonl"
+        n_tb = ingest_clinical_chunks(collection=col, chunks_path=tb_path, batch_size=vbatch, source_tag="textbooks")
+        print(f"  MedRAG textbook chunks added: {n_tb:,}")
+    if BM25_INDEX_PATH.exists():
+        BM25_INDEX_PATH.unlink()
     print(f"  Total vector store size: {col.count():,} documents")
 
     elapsed = time.time() - start
@@ -188,6 +206,8 @@ Examples:
     # prepare
     p_prep = subparsers.add_parser("prepare", help="Download data and build KG/vector store")
     p_prep.add_argument("--rebuild", action="store_true", help="Force rebuild even if files exist")
+    p_prep.add_argument("--include-textbooks", action="store_true",
+                        help="Download & ingest MedRAG/textbooks (~126k USMLE textbook chunks for MIRAGE)")
     p_prep.add_argument("--max-rows", type=int, default=None,
                         dest="max_rows",
                         help="Limit PrimeKG edges for quick testing (e.g. 50000)")

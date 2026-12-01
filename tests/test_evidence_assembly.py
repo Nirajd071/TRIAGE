@@ -159,3 +159,16 @@ def test_changed_hcad_config_is_not_resumed(tmp_path, monkeypatch):
     assert _completed_questions_from_checkpoint(ckpt, "test", "s", **kw) == {"q1"}
     monkeypatch.setenv("HCAD_DENSE_ANCHOR_K", "0")
     assert _completed_questions_from_checkpoint(ckpt, "test", "s", **kw) == set()
+
+
+def test_grouping_skips_single_item_collapse_inside_decision_gate(monkeypatch):
+    monkeypatch.setenv("HCAD_GROUP_FACTS", "1")
+    same_rel = [_triple("Pilocarpine", "side_effect", f"effect_{i}", 0.9 - i * 0.02)
+                for i in range(5)]
+    out = _gate().verify_and_prune_candidates(same_rel, "q")
+    assert len(out) == 5
+
+    # When another relation or prose survives (>= 2 groups), grouping still compacts.
+    mixed = same_rel + [_prose(40)]
+    out_mixed = _gate().verify_and_prune_candidates(mixed, "q")
+    assert len(out_mixed) == 2 and "grouped_tails" in out_mixed[0]["metadata"]

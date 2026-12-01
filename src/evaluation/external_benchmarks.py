@@ -377,7 +377,7 @@ def run_mirage_benchmark(
 
     samples = _load_mirage_samples(n_per_dataset=n_per_dataset)
     built = build_arms(arms)
-    llm = llm_client or UnifiedLLMClient(model=LLM_MODEL, temperature=0.0, max_tokens=160)
+    llm = llm_client or UnifiedLLMClient(model=LLM_MODEL, temperature=0.0, max_tokens=256)
     prompt_builder = PromptBuilder()
     cfg_id = _hcad_config_id()
 
@@ -396,7 +396,7 @@ def run_mirage_benchmark(
                     and rec.get("model", LLM_MODEL) == LLM_MODEL
                     and rec.get("n_per_dataset", n_per_dataset) == n_per_dataset
                     and rec.get("hcad_config_id", cfg_id) == cfg_id
-                    and rec.get("prompt_style") == "mcq"):
+                    and rec.get("prompt_style") == "mcq_cot"):
                 completed[rec["id"]] = rec
 
     with open(ckpt, "a", encoding="utf-8") as cf:
@@ -413,10 +413,11 @@ def run_mirage_benchmark(
                             sample["retrieval_query"],
                             sample["options"],
                             contexts=contexts if arm.retrieve is not None else None,
+                            few_shot=True,
                         )
                     else:
                         msgs = arm.build_messages(sample["question"], contexts)
-                raw = llm.chat(msgs, temperature=0.0, max_tokens=160)
+                raw = llm.chat(msgs, temperature=0.0, max_tokens=256)
                 ret_abstained = bool(arm.retrieve is not None and len(contexts) == 0)
                 abstained = bool(_ABSTENTION_PAT.search(raw or ""))
                 pred = "X" if abstained else _extract_answer_letter(raw)
@@ -435,7 +436,7 @@ def run_mirage_benchmark(
                 "model": LLM_MODEL,
                 "n_per_dataset": n_per_dataset,
                 "hcad_config_id": cfg_id,
-                "prompt_style": "mcq",
+                "prompt_style": "mcq_cot",
                 "results": per_arm,
             }
             completed[sample["id"]] = rec

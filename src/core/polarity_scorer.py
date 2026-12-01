@@ -54,10 +54,11 @@ _POS_CLINICAL_RE = re.compile(
 # General clause-level negation cues for short claims (NevIR-style pairs).
 _GENERAL_NEG_RE = re.compile(
     r"\b(?:"
-    r"not|no|never|neither|nor|without|cannot|can't|unlike"
+    r"not|no|none|neither|nor|never|nobody|nothing|nowhere|without|cannot|can't|unlike"
     r"|doesn't|does\s+not|don't|do\s+not|didn't|did\s+not"
-    r"|isn't|is\s+not|aren't|are\s+not|wasn't|was\s+not|weren't|were\s+not|won't"
-    r"|lacks?|lack\s+of|absence\s+of|fails?\s+to|ruled?\s+out|unable\s+to"
+    r"|isn't|is\s+not|aren't|are\s+not|wasn't|was\s+not|weren't|were\s+not|won't|wouldn't|couldn't|shouldn't"
+    r"|lacks?|lacking|lack\s+of|absence\s+of|fails?\s+to|failed\s+to|ruled?\s+out|unable\s+to"
+    r"|hardly|barely|scarcely|refused\s+to"
     r")\b",
     re.IGNORECASE,
 )
@@ -247,7 +248,10 @@ def polarity_adjustments(
                         adj[i] += NEG_MATCH_BONUS * min(1.0, neg_hit + 0.35)
                     elif aff_leak > neg_hit:
                         adj[i] += NEG_CONFLICT_PENALTY * min(1.0, aff_leak + 0.35)
-            elif not q_neg and q_aff_toks:
+
+            # Check affirmative query clauses even in mixed (aff + neg) queries.
+            q_aff_only = q_aff_toks - q_neg_toks
+            if q_aff_only:
                 rel = str((meta or {}).get("relation") or "").strip().lower()
                 is_neg_phenotype_question = (
                     "?" in (query or "")
@@ -260,8 +264,8 @@ def polarity_adjustments(
                 if (
                     not is_neg_phenotype_question
                     and c_neg
-                    and (q_aff_toks & neg_only)
-                    and not (q_aff_toks & c_aff_toks)
+                    and (q_aff_only & neg_only)
+                    and not (q_aff_only & c_aff_toks)
                 ):
                     adj[i] += NEG_CONFLICT_PENALTY
 

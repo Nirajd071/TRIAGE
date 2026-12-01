@@ -207,3 +207,11 @@ def test_cross_encoder_blend_and_ood_abstention_guard(monkeypatch):
     )
     out = r_ok.retrieve("In-domain query")
     assert len(out) >= 1 and out[0]["document"] == docs_ood[0]
+
+
+def test_mixed_affirmative_and_negated_clause_nevir_separation():
+    q = "Which compound lowered mortality but did not reduce bleeding?"
+    doc_match = "Compound A lowered mortality, and it did not reduce bleeding."
+    doc_flipped = "Compound B did not lower mortality, and it reduced bleeding."
+    adj = polarity_adjustments(q, [doc_match, doc_flipped])
+    assert adj[0] > adj[1]

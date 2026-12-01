@@ -57,10 +57,11 @@ def synthesis_instructions(evidence_tag: Optional[str] = None) -> str:
             "synthesize it with established clinical knowledge to answer the full "
             "question. Do not let gaps in the retrieved evidence make the answer "
             "incomplete. Support claims with evidence tags "
-            f"(e.g. [{evidence_tag} N]) only when the cited item directly supports "
-            "the claim, and make clear which points rely on established clinical "
-            "knowledge instead. Never imply that a retrieved item supports details "
-            "it does not contain."
+            f"(e.g. [{evidence_tag} N]) ONLY using tag numbers explicitly shown "
+            "in the retrieved evidence list above — never invent or cite tag "
+            "numbers outside that list, and only cite a tag when it directly "
+            "supports the claim. Make clear which points rely on established "
+            "clinical knowledge instead."
         )
     else:
         grounding = (
@@ -240,6 +241,13 @@ class PromptBuilder:
         else:
             letter_choice = "A, B, C, or D"
 
+        tail_instr = (
+            "Briefly reason through the clinical facts in 1-3 sentences and conclude with: "
+            f"Therefore, the correct answer is {letter_choice}."
+            if few_shot
+            else f"Reply with ONLY the letter of the correct answer ({letter_choice})."
+        )
+
         if contexts:
             context_block = self.format_contexts_block(contexts)
             user_content = (
@@ -249,14 +257,14 @@ class PromptBuilder:
                 "Based on the provided context and your clinical knowledge, "
                 "select the single best answer. If the context does not directly answer the question, "
                 "rely on your medical expertise. "
-                f"Reply with ONLY the letter of the correct answer ({letter_choice})."
+                f"{tail_instr}"
             )
         else:
             user_content = (
                 f"Question:\n{question}\n\n"
                 f"Options:\n{options_text}\n\n"
                 "Select the single best answer. "
-                f"Reply with ONLY the letter of the correct answer ({letter_choice})."
+                f"{tail_instr}"
             )
 
         if few_shot:

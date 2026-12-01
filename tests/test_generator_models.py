@@ -112,7 +112,11 @@ def test_mirage_uses_mcq_prompt_when_options_present(tmp_path):
     assert res["arms"]["hcad"]["overall_accuracy"]["mean"] == 1.0
     sent_messages = fake_llm.chat.call_args[0][0]
     assert "Executive Clinical Summary" not in sent_messages[-1]["content"]
-    assert "ONLY the letter" in sent_messages[-1]["content"]
+    assert "Therefore, the correct answer is" in sent_messages[-1]["content"]
+
+    from src.core.prompt_builder import PromptBuilder
+    direct_msgs = PromptBuilder().build_mcq_prompt("Q?", {"A": "X", "B": "Y"}, few_shot=False)
+    assert "ONLY the letter" in direct_msgs[-1]["content"]
 
 
 def test_compare_generators_aggregates_per_generator_runs(tmp_path):

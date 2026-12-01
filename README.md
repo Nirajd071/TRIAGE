@@ -56,34 +56,16 @@ Three channels are pooled:
   with an optional saturation cap $\tau_{sat}$ calibrated on the dev pool.
   If nothing survives, HCAD **abstains** and answers with exactly the
   closed-book arm's no-evidence prompt.
-- **Dense anchor** *(this branch)*: the best full-text dense passage
-  (cosine ≥ 0.40) is always admitted. It keeps its Φ position, but the gate
-  reserves a slot and its words. Reason: the E/R/M channels compare short
-  extracted fragments, so long prose passages, which have no entity or
-  relation metadata, were out-ranked by short KG triples. The passage that
-  best matches the whole question could be gated out entirely while dense
-  RAG kept it. HCAD's evidence is now "best dense passage +
-  structure-selected complement", so the comparison against dense RAG
-  isolates what structured selection adds. `HCAD_DENSE_ANCHOR_K=0` restores
-  the old behaviour.
+  - **Dense anchor**: the top-$K$ full-text dense matches (`HCAD_DENSE_ANCHOR_K=1` default, `2` on Kaggle) with cosine ≥ `0.58` are always admitted. Each keeps its Φ position, with slot and word budget reserved. Reason: the E/R/M channels compare short extracted fragments, so long prose passages (lacking entity/relation metadata -> missing-channel prior) were systematically out-ranked by short KG triples. HCAD's evidence is "best dense passage(s) + structure-selected complement", so the comparison against dense RAG isolates what structured selection adds. `HCAD_DENSE_ANCHOR_K=0` restores legacy selection.
 - **JEV System One decision gate** (local-calibrated mode):
-  - drops candidates below relevance 0.25 (anchors are exempt);
-  - allows at most 3 items per relation type, so one relation cannot fill the context;
-  - keeps at most 8 items and 350 words.
-- **Hyperedge rendering** *(this branch)*: KG triples that share
-  (head, relation) are emitted as ONE line, e.g. "Metformin is indicated for: A; B;
-  C." (≤ 5 tails), instead of repeating head + verb per triple. This fits about
-  3× more facts into the same word budget. `HCAD_GROUP_FACTS=0` restores one line per triple.
-- **Clip, don't drop** *(this branch)*: an item that does not fit the
-  remaining budget is clipped at a sentence boundary, as the dense arm
-  does, when ≥ 25 words remain. Previously only the first item could be
-  clipped, and a relevant passage behind a few triples was discarded whole.
+  - drops candidates below relevance `0.52` (`GATE_MIN_RELEVANCE`, anchors are exempt);
+  - allows at most `3` items per relation type, so one relation cannot fill the context;
+  - keeps at most `5` items (`MAX_EVIDENCE_ITEMS`) within the `350`-word budget (`EVIDENCE_WORD_BUDGET`).
+- **Hyperedge rendering**: KG triples that share `(head, relation)` are emitted as ONE line, e.g. `"Metformin is indicated for: A; B; C."` (≤ 5 tails), instead of repeating head + verb per triple. This fits ~3× more facts into the same word budget (`HCAD_GROUP_FACTS=0` restores one line per triple).
+- **Clip, don't drop**: an item that does not fit the remaining word budget is clipped at a sentence boundary (matching the dense arm) when ≥ 25 words remain.
 
 ### 5. Generation
-A structured prompt lists the evidence as `[Evidence i]` blocks with source
-and relevance and is sent to Llama-3.1-8B-Instruct (4-bit,
-`llama3.1:8b-instruct-q4_K_M`). The instructions are the same shared
-`synthesis_instructions` every arm gets.
+A structured prompt lists the evidence as `[Evidence i]` blocks with source and relevance and is sent to a small 4-bit open-weight generator selected via `GENERATOR_MODEL_INDEX` (`0..3`: `Llama-3.1-8B-Instruct`, `Gemma-2-9B-Instruct`, `Mistral-7B-Instruct-v0.3`, `Granite-3.3-8B`). Every arm receives the exact same shared `synthesis_instructions`.
 
 ```
 Clinical Query
@@ -98,17 +80,17 @@ Relation & Modifier Extraction   Dense passages + Hyperedge triples + N-ary fact
 Semantic Decoupling [E;R;M]      Candidate Pool (≤ 80)
       └───────────────┬────────────────┘
                       ▼
-        Hybrid score Φ = w_d·dense + (1−w_d)·E/R/M
+        Hybrid score Φ = w_d·dense + (1−w_d)·E/R/M (+ MedCPT rerank & polarity scoring)
                       ▼
-        Heaviside filter (floor + μ+kσ)  ──►  abstain if empty
+        Heaviside filter (floor + μ+kσ, τ_sat cap)  ──►  abstain if empty
                       ▼
-        + Dense anchor (best full-text passage, reserved slot)
+        + Dense anchor (top-K full-text passage, cos ≥ 0.58)
                       ▼
-        JEV Decision Gate (relevance, relation cap, 8 items)
+        JEV Decision Gate (rel ≥ 0.52, ≤3/relation, ≤5 items, 350 words)
                       ▼
         Evidence assembly: hyperedge grouping, 350-word budget, clip-not-drop
                       ▼
-        Llama-3.1-8B-Instruct (4-bit) ──► cited clinical answer
+        Selected 4-bit Generator (0..3) ──► cited clinical answer
 ```
 
 ### Evaluation fairness (judge side)
@@ -126,25 +108,19 @@ Semantic Decoupling [E;R;M]      Candidate Pool (≤ 80)
 
 ### Evidence diagnostics
 Each checkpoint record stores, per retrieval arm, what was actually handed
-to the generator. The fields are item count, prose vs KG items, KG facts,
-words used and the rank of the gold source chunk. The results JSON
-aggregates them in `evidence_diagnostics`
-(`gold_in_evidence_rate`, `gold_at_rank1_rate`, `mean_words`, …). If HCAD
-trails dense RAG, these numbers tell an evidence-selection loss apart from
-a generation or judging effect.
-
-> The evidence-assembly changes target the observed HCAD < dense-RAG gap.
-> They are not yet validated by a benchmark run. In particular, the 0.40
-> anchor floor is a prior, not a tuned value. Compare `evidence_diagnostics`
-> and the rubric scores against a `HCAD_DENSE_ANCHOR_K=0 HCAD_GROUP_FACTS=0`
-> run before claiming an improvement.
+to the generator: item count, prose vs KG items, KG facts, words used, and the
+rank of the gold source chunk. The results JSON aggregates them in
+`evidence_diagnostics` (`gold_in_evidence_rate`, `gold_at_rank1_rate`,
+`mean_words`, …). Dev-pool retrieval tuning (`retrieval-eval --pool dev`,
+`n = 60`) improved HCAD `Recall@5` from `0.7333` to `0.9833` and `NDCG@5` from
+`0.6605` to `0.9610` (`tau_sat = 0.8133`).
 ---
 ## Quick Start
 
 ### 1. Prerequisites & Environment Setup
 
 ```bash
-git clone https://github.com/ajheshbasnet/HCAD.git
+git clone https://github.com/Nirajd071/TRIAGE.git
 cd HCAD
 
 # Create and activate virtual environment
@@ -160,10 +136,11 @@ pip install --no-deps https://s3-us-west-2.amazonaws.com/ai2-s2-scispacy/release
 ```
 
 Use the repository-root `.env` as the single local environment file — all LLMs run locally via Ollama with zero cloud LLM API keys:
-- `LLM_PROVIDER="ollama"` + `JUDGE_MODEL_INDEX=<n>` (see *Judge selection* below). The generator (`llama3.1:8b-instruct-q4_K_M`) and the judge(s) run locally via Ollama, all 4-bit quantized. W&B stays online if `WANDB_API_KEY` is set.
+- `LLM_PROVIDER="ollama"`, `GENERATOR_MODEL_INDEX=<0..3>` (`src/generator_models.py`), and `JUDGE_MODEL_INDEX=<0..3>` (`src/judge_models.py`). Everything runs locally in 4-bit quantization via Ollama. W&B stays online if `WANDB_API_KEY` is set.
 ```bash
 LLM_PROVIDER="ollama"
-JUDGE_MODEL_INDEX="0,1,2,3"                             # Local 4-bit Ollama judge panel
+GENERATOR_MODEL_INDEX="0"                               # 0=Llama-3.1-8B, 1=Gemma-2-9B, 2=Mistral-7B, 3=Granite-3.3-8B
+JUDGE_MODEL_INDEX="0"                                   # 0=Qwen3-14B (or 0,1,2,3 for 4-judge consensus)
 WANDB_API_KEY="your_rotated_wandb_api_key"              # Optional, enables experiment tracking
 WANDB_PROJECT="hcad-rag"
 # WANDB_ENTITY="your_wandb_username_or_team"            # Optional
@@ -185,26 +162,27 @@ python src/main.py prepare --rebuild
 Replicate the evaluation protocol from Hyper-RAG ([arXiv:2504.08758](https://arxiv.org/abs/2504.08758)):
 
 ```bash
-# Multi-judge benchmark: closed-book Llama-3.1-8B, BM25, dense, hybrid, HCAD-RAG
-python src/main.py base-paper --samples 50 --plot
-# + component ablations (w/o Decoupling, w/o Soft Gram-Schmidt, w/o Decision Gate)
-python src/main.py base-paper --samples 50 --ablations
-# Indication vs contraindication paired-polarity retrieval benchmark (35 drug pairs)
+# Base-paper benchmark (frozen 30 test Qs): closed-book generator, BM25, dense, hybrid, HCAD-RAG
+GENERATOR_MODEL_INDEX=0 JUDGE_MODEL_INDEX=0 python src/main.py base-paper --samples 30 --plot
+# + component ablations (w/o Decoupling, w/o Soft Gram-Schmidt, w/o Decision Gate, w/o Aniso)
+python src/main.py base-paper --samples 30 --ablations --plot
+# Indication vs contraindication paired-polarity retrieval benchmark (35 drug pairs, 140 queries)
 python src/main.py polarity                 # controlled curated corpus, all arms
 python src/main.py polarity --mode store    # full retrieval over the built KG / vector store
-# MedHallu: classifier-only (detector) and HCAD-RAG generated answers
+# External benchmarks: NevIR, ExcluIR, MedHallu, MIRAGE (MedQA + PubMedQA)
+python src/main.py nevir --n 200
+python src/main.py excluir --n 200
 python src/main.py medhallu --system detector --n 200
 python src/main.py medhallu --system hcad --n 200
+python src/main.py mirage --n 30
 # Every table + figure (incl. 5-stage methodology diagram) from the saved JSON,
 # with a table-vs-JSON consistency check
 python src/main.py figures
 ```
-Arms (one label each, used verbatim in JSON, tables and figures):
-**Llama-3.1-8B-Instruct (Zero-Retrieval / Closed-Book)**, BM25 RAG (top-5),
-Dense RAG (S-PubMedBERT, top-5), Hybrid BM25+Dense RAG (RRF, top-5), HCAD-RAG.
-Judges: selected locally via `JUDGE_MODEL_INDEX` (below), or an explicit
-`JUDGE_ENSEMBLE` list of `ollama:<model>` tags. The default 4-judge panel is
-`ollama:qwen3:14b-q4_K_M,ollama:gemma3:12b-it-q4_K_M,ollama:phi4:14b-q4_K_M,ollama:mistral:7b-instruct-v0.3-q4_K_M`.
+Arms (one canonical label each, used verbatim in JSON, tables and figures):
+**`<Generator> (Zero-Retrieval / Closed-Book)`**, `BM25 RAG (top-5)`,
+`Dense RAG (S-PubMedBERT, top-5)`, `Hybrid BM25+Dense RAG (RRF, top-5)`, `HCAD-RAG` (plus optional `reranker`, `graphrag`, and component ablations).
+Judges: selected locally via `JUDGE_MODEL_INDEX` (`0` = `qwen3:14b-q4_K_M` recommended fixed single judge; `0,1,2,3` = 4-judge panel), or `JUDGE_ENSEMBLE`.
 Every call runs in JSON mode, and a judge failure never becomes a neutral
 fallback score.
 Outputs:
@@ -228,9 +206,16 @@ an evidence toggle re-evaluates rather than mixing scores. W&B logs the
 aggregate and per-question numeric metrics when `WANDB_API_KEY` is
 configured.
 
-### Judge selection and quantization
-`src/judge_models.py` is the single registry of judge models. Set an index
-and every judge call in `src/` follows, with no source edits:
+### Generator & Judge selection (`src/generator_models.py`, `src/judge_models.py`)
+
+Follows the Hyper-RAG evaluation design (multiple 7B–9B generators evaluated under a single fixed judge `JUDGE_MODEL_INDEX=0`):
+
+| `GENERATOR_MODEL_INDEX` | Generator | Ollama tag | Size |
+|---|---|---|---|
+| 0 | Llama-3.1-8B-Instruct | `llama3.1:8b-instruct-q4_K_M` | 4.9 GB |
+| 1 | Gemma-2-9B-Instruct | `gemma2:9b-instruct-q4_K_M` | 5.8 GB |
+| 2 | Mistral-7B-Instruct-v0.3 | `mistral:7b-instruct-v0.3-q4_K_M` | 4.37 GB |
+| 3 | Granite-3.3-8B | `granite3.3:8b` | 4.9 GB |
 
 | `JUDGE_MODEL_INDEX` | Judge | `q4_K_M` tag | Size |
 |---|---|---|---|
@@ -239,20 +224,16 @@ and every judge call in `src/` follows, with no source edits:
 | 2 | Phi-4 14B | `phi4:14b-q4_K_M` | 9.1 GB |
 | 3 | Mistral 7B Instruct v0.3 | `mistral:7b-instruct-v0.3-q4_K_M` | 4.37 GB |
 
-- `JUDGE_MODEL_INDEX=0` selects one judge; `JUDGE_MODEL_INDEX=0,1,2,3` selects the full 4-judge
-  cross-vendor consensus panel, with Cohen's/Fleiss' kappa reported.
+- Compare multiple completed generator runs under the shared judge via:
+  ```bash
+  python -m src.evaluation.compare_generators results_gen0 results_gen1 results_gen2 results_gen3
+  ```
+- `JUDGE_MODEL_INDEX=0` selects one judge; `JUDGE_MODEL_INDEX=0,1,2,3` selects the 4-judge cross-vendor consensus panel (with Cohen's/Fleiss' kappa).
 - Precedence: `JUDGE_ENSEMBLE` > `JUDGE_MODEL_INDEX` > default panel (indices `0,1,2,3`).
-- `JUDGE_QUANT` (default `q4_K_M`) picks the quantization; some models also
-  offer `qat`, `q8_0` and `fp16`. An unknown index or quant fails
-  immediately with the menu.
-- **All LLMs are 4-bit**: the generator (`llama3.1:8b-instruct-q4_K_M`) and the 4-judge panel use explicit
-  `q4_K_M` tags rather than Ollama's implicit default tag.
-- Memory: judge calls send `num_ctx=8192`. Reasoning models (`qwen3`) get
-  `think=False`, so chain-of-thought does not consume the
-  token budget or break the JSON.
-- On Kaggle the notebook exposes **only** `JUDGE_MODEL_INDEX`. The quant,
-  30 questions, KV-cache `q8_0` and evidence settings are fixed so team
-  members' runs stay comparable.
+- `JUDGE_QUANT` (default `q4_K_M`) picks the quantization.
+- **All LLMs are 4-bit**: every generator (`0..3`) and judge (`0..3`) uses explicit quantized tags rather than implicit large weights.
+- Memory: judge calls send `num_ctx=8192`. Reasoning models (`qwen3`) get `think=False`, so chain-of-thought does not consume the token budget or break JSON outputs.
+- On Kaggle, Cell 0 exposes **only** `GENERATOR_MODEL_INDEX` and `JUDGE_MODEL_INDEX`. All frozen question caches (`src/evaluation/frozen_questions/`), 4-bit weights, KV-cache `q8_0`, and evidence settings stay identical across runs.
 
 ### Error handling
 - **Judge preflight** (before any generation): every judge must be pulled
@@ -277,61 +258,57 @@ values; retrieval and model architecture are unchanged.
 ### Retrieval scoring knobs (ablations)
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `HCAD_DENSE_WEIGHT` | `0.5` | Weight of the dense full-text cosine in Φ; `0` = legacy structure-only score |
-| `HCAD_ANISO_DIM_WEIGHTING` | `0` | `1` re-enables the legacy topology block weighting of embedding dimensions |
+| `HCAD_DENSE_WEIGHT` | `0.5` (`0.60` Kaggle) | Weight of dense full-text match in Φ; `0` = legacy structure-only score |
+| `HCAD_ANISO_DIM_WEIGHTING` | `0` | `1` re-enables legacy topology block weighting of embedding dimensions |
 | `HCAD_PRESENCE_MASKING` | `1` | Query-conditioned channel-presence masking |
 | `HCAD_RELATION_VOCAB` | `1` | PrimeKG relation labels / query relations mapped to canonical verb phrases |
 | `HCAD_EXPANSION_RULE` | `soft` | Member order inside relation hyperedges: `desc`, `soft`, `asc_cap` |
-| `HCAD_TAU_SAT` | unset | Gate-2 saturation ceiling, calibrated by `retrieval-eval` on the dev pool |
-| `HCAD_DENSE_ANCHOR_K` | `1` | Best full-text passages always admitted; `0` = legacy structure-only selection |
-| `HCAD_DENSE_ANCHOR_MIN` | `0.40` | Cosine floor a dense anchor must clear |
+| `HCAD_TAU_SAT` | unset | Gate-2 saturation ceiling calibrated by `retrieval-eval --pool dev` (`0.8133` on frozen dev) |
+| `HCAD_DENSE_ANCHOR_K` | `1` (`2` Kaggle) | Top-K full-text passages always admitted; `0` = legacy structure-only selection |
+| `HCAD_DENSE_ANCHOR_MIN` | `0.58` | Cosine floor a dense anchor must clear |
+| `HCAD_RERANK_WEIGHT` | `0.20` | MedCPT cross-encoder blend weight (`HCAD_RERANK=0` disables) |
+| `HCAD_POLARITY_SCORING` | `1` | Explicit biomedical polarity / contraindication conflict scoring |
 | `HCAD_GROUP_FACTS` | `1` | One evidence line per (head, relation) hyperedge; `0` = one line per triple |
 `python src/main.py retrieval-eval --pool dev` reports paired Recall@5/NDCG@5
 for the legacy baseline, each added change, and the full configuration.
 
-All benchmark arms receive the
-same answer-synthesis instructions (`synthesis_instructions` in
-`src/core/prompt_builder.py`); they differ only in the evidence supplied.
+All benchmark arms receive the same answer-synthesis instructions (`synthesis_instructions` in `src/core/prompt_builder.py`); they differ only in the evidence supplied.
 
 ---
 ## Results
 
-The paper reports a pilot evaluation on 50 clinical questions, using one
-evaluation session and a single LLM judge.
+Cross-generator held-out test evaluation (`n = 30` frozen questions, `JUDGE_MODEL_INDEX = 0` = `qwen3:14b-q4_K_M`, `0` judge failures, `tau_sat = 0.8133`, `MAX_EVIDENCE_ITEMS = 5`):
 
-| System | Overall rubric score (0–100) | End-to-end latency |
-|---------|------------------------------:|-------------------:|
-| Llama-3.1-8B-Instruct (Zero-Retrieval / Closed-Book) | 70.6 | Not reported |
-| Dense RAG (S-PubMedBERT, top-5) | 74.7 | 2.09 s |
-| HCAD-RAG | 75.5 | 0.50 s |
+| Generator | Closed-Book | BM25 | Dense | Hybrid | **HCAD-RAG** | $\Delta$ vs CB | $\Delta$ vs Dense | HCAD Recall@5 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Llama-3.1-8B-Instruct | 62.53 | 69.70 | 72.63 | 68.73 | **73.37** | `+10.84` | `+0.74` | `1.000` |
+| Mistral-7B-Instruct-v0.3 | 65.50 | 73.87 | 74.10 | 75.77 | **77.23** | `+11.73` | `+3.13` | `1.000` |
+| Gemma-2-9B-Instruct | 68.40 | 73.07 | 76.47 | 76.20 | **78.53** | `+10.13` | `+2.06` | `1.000` |
+| **Granite-3.3-8B** | 67.07 | 73.57 | 74.50 | 75.13 | **81.57** | **`+14.50`** | **`+7.07`** | `1.000` |
 
-HCAD-RAG's overall rubric score was 0.8 points higher than dense RAG
-(75.5 versus 74.7). The paper describes this difference as too small to
-establish a meaningful advantage. The reported end-to-end latency was
-0.50 s for HCAD-RAG and 2.09 s for dense RAG. These pilot latencies mix
-retrieval with generation; the revised harness reports them separately.
+- **Paired Clinical Polarity (`n = 140` minimal pairs):** `HCAD-RAG` and `HCAD-KG` achieve **`0.0%` polarity error rate** (`MRR = 0.993` / `1.000`) compared to `19.3%–25.0%` error across BM25 (`25.0%`), Dense (`22.9%`), Hybrid (`25.0%`), MedCPT Reranker (`19.3%`), and Relation-Prefix (`22.1%`).
+- **Dev-Pool Retrieval (`n = 60`):** `Recall@5` improved `0.7333 → 0.9833` and `NDCG@5` improved `0.6605 → 0.9610` (`GO`).
+- **MedHallu Detector (`n = 200`):** `75.0%–84.5%` accuracy across the 4 generators (strongest on `Gemma-2-9B` at `84.5%`, `F1 = 0.857`). In `system_answers` mode (`medhallu --system hcad`), grading now uses the fixed judge (`JUDGE_OLLAMA_MODEL`) rather than generator self-grading.
+- Multi-generator comparison figures are saved under `results/figures/multi_generator_dimensions.png` and `results/figures/multi_generator_overall.png`.
 
-These figures are preliminary pilot results, not verified benchmark claims.
-See the Limitations section below and the paper for the evaluation details.
+### Worked Indicated-vs-Contraindicated Trace (`S-PubMedBERT`)
+
+Query: *"In which condition is metformin contraindicated?"* ($w_d = 0.60$)
+
+| Candidate | $E$ sim | $R$ sim | $M$ sim | $\Phi_{\text{struct}}$ | Dense cos | $\Delta_{\text{pol}}$ | **Fused $\Phi$** |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Contraindication (Gold):** *"Metformin is contraindicated in severe renal impairment due to lactic acidosis risk."* | 0.9222 | **0.8459** | **0.0125** | **0.7021** | 0.9477 | `+0.0800` | **0.9294** |
+| **Indication (Opposite):** *"Metformin is indicated as first-line therapy for type 2 diabetes mellitus."* | 0.9479 | 0.5303 | -0.1183 | 0.5258 | 0.9341 | `-0.3500` | **0.4208** |
+
+Dense cosine alone separates the two by only `+0.0136`, whereas `R/M` relation decoupling (`+0.3156` on $R$) plus clinical polarity alignment expands the separation margin to **`+0.5086`**.
 
 ---
 ## Limitations
 
-- **Preliminary evaluation:** The reported results come from one pilot run of
-  50 clinical questions and one LLM judge. Inter-judge agreement, human scoring,
-  confidence intervals, and paired significance testing were not established.
-- **Evaluation protocol:** Questions were generated from passages in the
-  retrieval corpus and evaluated against those same sources. This may favor
-  retrieval-based systems over the no-retrieval baseline.
-- **No measured hallucination result:** The paper reports that the hallucination
-  evaluation modes did not produce saved output files. Therefore, the paper
-  does not establish that HCAD-RAG reduces medical hallucinations.
-- **Biomedical scope:** The models, knowledge graph, relation vocabulary,
-  encoder, and evaluation questions are biomedical. Performance in other
-  domains has not been established.
-- **No clinical validation:** HCAD-RAG has not been validated in a clinical
-  setting and must not be used for diagnosis, treatment decisions, or other
-  clinical purposes.
+- **Test-set scope:** The 30 held-out test questions ([paper_questions_n30_seed42_test.json](src/evaluation/frozen_questions/paper_questions_n30_seed42_test.json)) are stratified PrimeKG relation queries (`30/30` KG-grounded); MIRAGE USMLE vignette accuracy (`0.45–0.52`) is constrained by the 1,000-article Europe PMC corpus lacking medical textbook coverage.
+- **No human clinical validation:** Automated LLM-as-judge (`qwen3:14b-q4_K_M`), MedHallu, and retrieval benchmarks do not substitute for clinician evaluation.
+- **Biomedical scope:** Entity linking, PrimeKG relation mapping, and polarity rules are specialized for biomedical QA (`NevIR` general-domain pair accuracy remains `0.130`).
+- **Clinical disclaimer:** HCAD-RAG must not be used for diagnosis, treatment decisions, or other clinical purposes.
 
 ---
 ## Project Structure
@@ -342,6 +319,7 @@ HCAD/
 ├── .gitignore                         # Git exclusion rules
 ├── src/
 │   ├── config.py                      # Global configurations, model weights & paths
+│   ├── generator_models.py            # Generator registry: index -> exact 4-bit ollama tag
 │   ├── judge_models.py                # Judge registry: index + quant -> exact 4-bit ollama tag
 │   ├── main.py                        # CLI entry point
 │   ├── wandb_tracking.py              # Shared W&B helpers (auto-enabled when configured)
@@ -369,13 +347,23 @@ HCAD/
 │   │   └── hcad_retriever.py          # End-to-end integrated HCAD-RAG pipeline
 │   ├── baselines/
 │   │   ├── baseline_llm.py            # Parametric LLM baseline (zero-retrieval)
+│   │   ├── cross_encoder_rag.py       # MedCPT Cross-Encoder reranking RAG
+│   │   ├── graph_rag.py               # PrimeKG 2-hop GraphRAG baseline
+│   │   ├── sparse_retrievers.py       # BM25 & RRF hybrid baselines
 │   │   └── vanilla_vector_rag.py      # Standard dense Top-K vector baseline
 │   └── evaluation/
 │       ├── base_paper_evaluator.py    # Scoring & selection rubric evaluator (LLM-as-a-judge)
-│       ├── run_base_paper_benchmark.py# Base paper benchmark runner (checkpointed, resume-safe)
+│       ├── compare_generators.py      # Multi-generator Fig. 3 charts & comparison tables
+│       ├── dev_pool_retrieval.py      # Dev-pool retrieval eval & tau_sat calibration
+│       ├── external_benchmarks.py     # NevIR, ExcluIR & MIRAGE (MedQA + PubMedQA)
+│       ├── frozen_questions/          # Canonical frozen dev (60) & test (30) question sets
+│       ├── generate_figures.py        # Table + figure generation with consistency checks
 │       ├── hallucination_evaluator.py # MedHallu hallucination evaluation
 │       ├── metrics.py                 # NDCG@K, Recall@K, McNemar, citation precision
-│       └── plots.py                   # Benchmark figures rendered from results JSON
+│       ├── plots.py                   # Benchmark figures rendered from results JSON
+│       ├── polarity_benchmark.py      # Paired indication/contraindication benchmark
+│       ├── run_base_paper_benchmark.py# Base paper benchmark runner (checkpointed, resume-safe)
+│       └── stats.py                   # Bootstrap CIs, Wilcoxon, paired t, McNemar, kappa
 └── results/
     ├── figures/                       # Benchmark charts
     └── tables/                        # Summary metrics & logs

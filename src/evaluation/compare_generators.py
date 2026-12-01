@@ -51,7 +51,12 @@ def _read_json_from_source(source: Path, rel_path: str) -> Optional[Dict[str, An
             chosen = sorted(matches, key=len)[0]
             return json.loads(zf.read(chosen).decode("utf-8"))
     if source.is_dir():
-        for candidate in (source / rel_path, source / "TRIAGE" / "results" / rel_path, source / "results" / rel_path):
+        for candidate in (
+            source / rel_path,
+            source / "TRIAGE" / "results" / rel_path,
+            source / "results" / rel_path,
+            source / Path(rel_path).name,
+        ):
             if candidate.exists():
                 return json.loads(candidate.read_text(encoding="utf-8"))
     if source.is_file() and rel_path == "base_paper_benchmark_results.json":

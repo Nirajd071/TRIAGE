@@ -1,6 +1,7 @@
 """Keep Kaggle long-running stages fail-fast and output-checked."""
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -42,7 +43,7 @@ def test_settings_cell_exposes_generator_and_judge_indices():
         assert const in fixed
 
 
-def test_settings_cell_validates_the_index():
+def test_settings_cell_validates_the_index(monkeypatch):
     settings = _sources()[1]
 
     def run(value, gen_value="0"):
@@ -51,7 +52,11 @@ def test_settings_cell_validates_the_index():
         code = re.sub(r"(?m)^GENERATOR_MODEL_INDEX = 0$", f"GENERATOR_MODEL_INDEX = {gen_value}",
                       code, count=1)
         ns = {}
-        exec(code, ns)
+        with monkeypatch.context() as mp:
+            for k in ("GENERATOR_MODEL_INDEX", "HCAD_DENSE_ANCHOR_K", "HCAD_GROUP_FACTS",
+                      "JUDGE_ENSEMBLE", "JUDGE_OLLAMA_MODEL", "LLM_MODEL", "GENERATOR_OLLAMA_MODEL"):
+                mp.setenv(k, os.environ.get(k, "")) if k in os.environ else mp.delenv(k, raising=False)
+            exec(code, ns)
         return ns["GENERATOR_INDEX"], ns["JUDGE_INDICES"]
 
     assert run("2")[1] == [2]

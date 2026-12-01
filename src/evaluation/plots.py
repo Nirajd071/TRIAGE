@@ -44,21 +44,97 @@ SYSTEM_ORDER = [ARM_LABELS[a] for a in ("closed_book", "bm25", "dense", "hybrid"
 CORE_SYSTEMS = [ARM_LABELS["closed_book"], ARM_LABELS["dense"], ARM_LABELS["hcad"]]
 SHORT = {ARM_LABELS[a]: ARM_SHORT_LABELS[a] for a in ARM_LABELS}
 
-# Colour-blind-safe palette (Okabe-Ito) with fixed per-arm identity.
-SYSTEM_STYLE = {
-    ARM_LABELS["closed_book"]: {"color": "#7f7f7f", "marker": "o", "linestyle": "--"},
-    ARM_LABELS["bm25"]: {"color": "#E69F00", "marker": "v", "linestyle": ":"},
-    ARM_LABELS["dense"]: {"color": "#0072B2", "marker": "s", "linestyle": "-."},
-    ARM_LABELS["hybrid"]: {"color": "#56B4E9", "marker": "D", "linestyle": ":"},
-    ARM_LABELS["reranker"]: {"color": "#332288", "marker": "p", "linestyle": "-."},
-    ARM_LABELS["graphrag"]: {"color": "#117733", "marker": "h", "linestyle": "--"},
-    ARM_LABELS["hcad"]: {"color": "#009E73", "marker": "^", "linestyle": "-"},
-    ARM_LABELS["hcad_no_decoupling"]: {"color": "#CC79A7", "marker": "P", "linestyle": "-"},
-    ARM_LABELS["hcad_no_gs"]: {"color": "#D55E00", "marker": "X", "linestyle": "-"},
-    ARM_LABELS["hcad_no_aniso"]: {"color": "#882255", "marker": "d", "linestyle": "--"},
-    ARM_LABELS["hcad_no_gate"]: {"color": "#F0E442", "marker": "*", "linestyle": "-"},
+DEFAULT_FIGURE_DPI = 1000
+
+
+def figure_dpi() -> int:
+    """Publication raster DPI (default 1000; override with HCAD_FIGURE_DPI)."""
+    raw = os.environ.get("HCAD_FIGURE_DPI", str(DEFAULT_FIGURE_DPI)).strip()
+    try:
+        return max(72, int(raw))
+    except ValueError:
+        return DEFAULT_FIGURE_DPI
+
+
+# Colorblind-safe, print-safe editorial palette (Okabe-Ito + Paul Tol hierarchy):
+# neutral slate for closed-book, rich amber/blue/sky/violet/burgundy across baselines,
+# deep emerald teal (#008060) reserved exclusively for HCAD-RAG, and readable
+# warm-muted accents for component ablations (no faint yellow on white).
+ARM_PALETTE_BY_KEY: Dict[str, str] = {
+    "closed_book": "#6E7781",
+    "bm25": "#E69F00",
+    "dense": "#0072B2",
+    "hybrid": "#56B4E9",
+    "reranker": "#6A3D9A",
+    "graphrag": "#882255",
+    "hcad": "#008060",
+    "hcad_kg": "#0F5E4D",
+    "rel_prefix": "#7570B3",
+    "hcad_no_decoupling": "#CC79A7",
+    "hcad_no_gs": "#D55E00",
+    "hcad_no_aniso": "#5D6D9E",
+    "hcad_no_gate": "#B7791F",
 }
-OUTCOME_COLORS = {"win": "#009E73", "tie": "#BBBBBB", "loss": "#D55E00"}
+
+SYSTEM_STYLE = {
+    ARM_LABELS["closed_book"]: {"color": ARM_PALETTE_BY_KEY["closed_book"], "marker": "o", "linestyle": "--"},
+    ARM_LABELS["bm25"]: {"color": ARM_PALETTE_BY_KEY["bm25"], "marker": "v", "linestyle": ":"},
+    ARM_LABELS["dense"]: {"color": ARM_PALETTE_BY_KEY["dense"], "marker": "s", "linestyle": "-."},
+    ARM_LABELS["hybrid"]: {"color": ARM_PALETTE_BY_KEY["hybrid"], "marker": "D", "linestyle": ":"},
+    ARM_LABELS["reranker"]: {"color": ARM_PALETTE_BY_KEY["reranker"], "marker": "p", "linestyle": "-."},
+    ARM_LABELS["graphrag"]: {"color": ARM_PALETTE_BY_KEY["graphrag"], "marker": "h", "linestyle": "--"},
+    ARM_LABELS["hcad"]: {"color": ARM_PALETTE_BY_KEY["hcad"], "marker": "^", "linestyle": "-"},
+    ARM_LABELS["hcad_no_decoupling"]: {"color": ARM_PALETTE_BY_KEY["hcad_no_decoupling"], "marker": "P", "linestyle": "--"},
+    ARM_LABELS["hcad_no_gs"]: {"color": ARM_PALETTE_BY_KEY["hcad_no_gs"], "marker": "X", "linestyle": "-."},
+    ARM_LABELS["hcad_no_aniso"]: {"color": ARM_PALETTE_BY_KEY["hcad_no_aniso"], "marker": "d", "linestyle": ":"},
+    ARM_LABELS["hcad_no_gate"]: {"color": ARM_PALETTE_BY_KEY["hcad_no_gate"], "marker": "*", "linestyle": "--"},
+}
+OUTCOME_COLORS = {"win": "#008060", "tie": "#CBD5E1", "loss": "#D55E00"}
+TEXT_DARK = "#111827"
+TEXT_MUTED = "#475569"
+GRID_COLOR = "#E2E8F0"
+
+
+def apply_publication_theme() -> None:
+    """Configure crisp Nature/IEEE-style typography, spines, and background grids."""
+    plt.rcParams.update({
+        "figure.facecolor": "white",
+        "axes.facecolor": "white",
+        "savefig.facecolor": "white",
+        "axes.edgecolor": "#94A3B8",
+        "axes.linewidth": 0.85,
+        "axes.spines.top": False,
+        "axes.spines.right": False,
+        "axes.axisbelow": True,
+        "axes.grid": True,
+        "grid.color": GRID_COLOR,
+        "grid.linestyle": "--",
+        "grid.linewidth": 0.65,
+        "grid.alpha": 0.85,
+        "font.family": "sans-serif",
+        "font.sans-serif": ["DejaVu Sans", "Helvetica", "Arial"],
+        "axes.titlesize": 11.5,
+        "axes.titleweight": "bold",
+        "axes.titlecolor": TEXT_DARK,
+        "axes.titlepad": 8.0,
+        "axes.labelsize": 10.0,
+        "axes.labelcolor": "#1E293B",
+        "xtick.color": "#334155",
+        "ytick.color": "#334155",
+        "xtick.labelsize": 9.0,
+        "ytick.labelsize": 9.0,
+        "xtick.major.size": 3.5,
+        "ytick.major.size": 3.5,
+        "legend.frameon": True,
+        "legend.facecolor": "white",
+        "legend.edgecolor": "#E2E8F0",
+        "legend.framealpha": 0.95,
+        "figure.titlesize": 12.5,
+        "figure.titleweight": "bold",
+    })
+
+
+apply_publication_theme()
 
 
 # ---------------------------------------------------------------------------
@@ -153,12 +229,29 @@ def _short(label: str) -> str:
     return label
 
 
+def is_hcad_label(label: str) -> bool:
+    return canonical_system_label(label) == ARM_LABELS["hcad"]
+
+
+def bar_edge_kwargs(highlighted: bool) -> Dict[str, Any]:
+    """Subtle dark outline on the hero HCAD bar; crisp white borders elsewhere."""
+    return {
+        "edgecolor": TEXT_DARK if highlighted else "white",
+        "linewidth": 1.05 if highlighted else 0.55,
+        "zorder": 3 if highlighted else 2,
+    }
+
+
 def _save(fig, name: str, figures_dir: Optional[Path] = None) -> Path:
     out_dir = Path(figures_dir or FIGURES_DIR)
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / name
-    fig.tight_layout()
-    fig.savefig(out, dpi=200, bbox_inches="tight")
+    dpi = figure_dpi()
+    if not getattr(fig, "_skip_tight", False):
+        fig.tight_layout()
+    fig.savefig(out, dpi=dpi, bbox_inches="tight", pad_inches=0.14)
+    if out.suffix.lower() == ".png" and os.environ.get("HCAD_SAVE_PDF", "1") == "1":
+        fig.savefig(out.with_suffix(".pdf"), bbox_inches="tight", pad_inches=0.14)
     plt.close(fig)
     return out
 
@@ -174,26 +267,40 @@ def plot_dimension_scores(results: dict, figures_dir: Optional[Path] = None):
         return None
     systems = _systems_present(scores, "dimension scores")
     cis = results.get("scoring_confidence_intervals") or {}
-    fig, ax = plt.subplots(figsize=(max(11, 1.6 * len(systems) + 6), 5.5))
     n = len(systems)
-    width = 0.8 / n
+    fig, ax = plt.subplots(figsize=(max(11.5, 1.45 * n + 6.5), 5.8))
+    width = 0.82 / n
+    all_vals: List[float] = []
     for i, sys_name in enumerate(systems):
         xs = [d + (i - (n - 1) / 2) * width for d in range(len(DIMS))]
         ys = [scores[sys_name].get(d, 0) for d in DIMS]
+        all_vals.extend(float(y) for y in ys if y)
         yerr = None
         if sys_name in cis:
             lo = [max(0.0, y - (cis[sys_name].get(d, {}).get("ci_low") or y)) for d, y in zip(DIMS, ys)]
             hi = [max(0.0, (cis[sys_name].get(d, {}).get("ci_high") or y) - y) for d, y in zip(DIMS, ys)]
             yerr = [lo, hi]
-        bars = ax.bar(xs, ys, width=width, label=_short(sys_name), yerr=yerr, capsize=2,
-                      color=_style(sys_name)["color"], edgecolor="white", linewidth=0.5)
-        ax.bar_label(bars, fmt="%.1f", fontsize=6, padding=2)
+        is_hero = is_hcad_label(sys_name)
+        bars = ax.bar(
+            xs, ys, width=width * 0.94, label=_short(sys_name), yerr=yerr,
+            capsize=2.2, error_kw={"elinewidth": 0.9, "ecolor": "#334155"},
+            color=_style(sys_name)["color"], **bar_edge_kwargs(is_hero),
+        )
+        ax.bar_label(
+            bars, fmt="%.1f", fontsize=6.6 if is_hero else 5.8,
+            fontweight="bold" if is_hero else "normal",
+            color=TEXT_DARK if is_hero else TEXT_MUTED, padding=2,
+        )
     ax.set_xticks(range(len(DIMS)))
-    ax.set_xticklabels([d.replace("_score", "").capitalize() for d in DIMS], rotation=20)
-    ax.set_ylabel("Score (0-100, consensus of judges)")
-    ax.set_ylim(0, 105)
-    ax.set_title("Rubric scores by arm (error bars: bootstrap 95% CI)")
-    ax.legend(fontsize=8, ncol=min(4, n))
+    ax.set_xticklabels([d.replace("_score", "").capitalize() for d in DIMS], fontsize=9.5, fontweight="bold")
+    ax.set_ylabel("Rubric Score (0–100, Judge Consensus)")
+    lo_y = max(0.0, min(all_vals) - 14.0) if all_vals and min(all_vals) > 30 else 0.0
+    ax.set_ylim(lo_y, 108.0)
+    ax.set_title("Rubric Dimension Scores Across Systems (Error Bars: Bootstrap 95% CI)", pad=28)
+    ax.legend(
+        fontsize=8.2, ncol=min(6, n), loc="lower center",
+        bbox_to_anchor=(0.5, 1.01), frameon=False,
+    )
     return _save(fig, "dimension_scores.png", figures_dir)
 
 
@@ -204,17 +311,28 @@ def plot_difficulty_tiers(results: dict, figures_dir: Optional[Path] = None):
         return None
     systems = _systems_present(next(iter(by_tier.values()), {}), "difficulty tiers")
     tiers = sorted(by_tier, key=int)
-    fig, ax = plt.subplots(figsize=(8, 5))
+    fig, ax = plt.subplots(figsize=(8.6, 5.2))
+    vals: List[float] = []
     for sys_name in systems:
         style = _style(sys_name)
         ys = [by_tier.get(t, {}).get(sys_name, 0.0) for t in tiers]
-        ax.plot(range(len(tiers)), ys, marker=style["marker"], linestyle=style["linestyle"],
-                color=style["color"], label=_short(sys_name), linewidth=2, markersize=7)
+        vals.extend(float(v) for v in ys if v is not None)
+        is_hero = is_hcad_label(sys_name)
+        ax.plot(
+            range(len(tiers)), ys, marker=style["marker"], linestyle=style["linestyle"],
+            color=style["color"], label=_short(sys_name),
+            linewidth=2.6 if is_hero else 1.85,
+            markersize=8.5 if is_hero else 6.8,
+            markeredgecolor=TEXT_DARK if is_hero else "white",
+            markeredgewidth=0.9, zorder=4 if is_hero else 2,
+        )
     ax.set_xticks(range(len(tiers)))
-    ax.set_xticklabels([f"{t}-stage" for t in tiers])
-    ax.set_ylabel("Overall score (0-100)")
-    ax.set_title("Robustness across question difficulty")
-    ax.legend(fontsize=8)
+    ax.set_xticklabels([f"{t}-stage" for t in tiers], fontsize=9.5, fontweight="bold")
+    if vals:
+        ax.set_ylim(max(0.0, min(vals) - 8.0), min(104.0, max(vals) + 8.0))
+    ax.set_ylabel("Overall Rubric Score (0–100)")
+    ax.set_title("Performance Across Reasoning Difficulty Tiers")
+    ax.legend(fontsize=8.2, ncol=2 if len(systems) > 5 else 1, loc="best")
     return _save(fig, "difficulty_tiers.png", figures_dir)
 
 
@@ -248,7 +366,7 @@ def plot_win_rates(results: dict, figures_dir: Optional[Path] = None,
         return None
     with_criteria = [r for r in rows if r.get("criteria")]
     ncols = 1 + (1 if with_criteria else 0)
-    fig, axes = plt.subplots(1, ncols, figsize=(7.5 * ncols, 0.7 * len(rows) + 2.5),
+    fig, axes = plt.subplots(1, ncols, figsize=(7.6 * ncols, 0.72 * len(rows) + 2.7),
                              squeeze=False)
     ax = axes[0][0]
     labels = [f"{_short(r['system_a'])} vs {_short(r['system_b'])} (n={r['n']})" for r in rows]
@@ -256,15 +374,17 @@ def plot_win_rates(results: dict, figures_dir: Optional[Path] = None,
     for outcome in ("win", "tie", "loss"):
         vals = [r[f"{outcome}_pct"] for r in rows]
         bars = ax.barh(labels, vals, left=left, color=OUTCOME_COLORS[outcome],
-                       label=outcome.capitalize(), edgecolor="white")
-        ax.bar_label(bars, labels=[f"{v:.0f}%" if v >= 6 else "" for v in vals],
-                     label_type="center", fontsize=8)
+                       label=outcome.capitalize(), edgecolor="white", linewidth=0.7)
+        txt_col = TEXT_DARK if outcome == "tie" else "white"
+        ax.bar_label(bars, labels=[f"{v:.0f}%" if v >= 7 else "" for v in vals],
+                     label_type="center", fontsize=8.2, fontweight="bold", color=txt_col)
         left = [a + b for a, b in zip(left, vals)]
+    ax.axvline(50.0, color="#64748B", linestyle=":", linewidth=0.95, zorder=1)
     ax.set_xlim(0, 100)
     ax.invert_yaxis()
-    ax.set_xlabel("% of questions (system A perspective)")
-    ax.set_title("Overall pairwise outcome (judge consensus)")
-    ax.legend(loc="lower right", fontsize=8)
+    ax.set_xlabel("Percentage of Questions (System A Perspective)")
+    ax.set_title("Overall Pairwise Outcome (Judge Consensus)")
+    ax.legend(loc="lower right", fontsize=8.2, ncol=3)
 
     if with_criteria:
         ax2 = axes[0][1]
@@ -277,17 +397,18 @@ def plot_win_rates(results: dict, figures_dir: Optional[Path] = None,
             for outcome in ("win", "tie", "loss"):
                 vals = [float(r["criteria"][c][f"{outcome}_pct"]) for c in crit_names]
                 ax2.barh(ys, vals, left=left, height=height * 0.92,
-                         color=OUTCOME_COLORS[outcome], edgecolor="white",
-                         alpha=1.0 if i == 0 else 0.75)
+                         color=OUTCOME_COLORS[outcome], edgecolor="white", linewidth=0.5,
+                         alpha=1.0 if i == 0 else 0.78)
                 left = [a + b for a, b in zip(left, vals)]
+        ax2.axvline(50.0, color="#64748B", linestyle=":", linewidth=0.95, zorder=1)
         ax2.set_yticks(range(len(crit_names)))
-        ax2.set_yticklabels([c.capitalize() for c in crit_names], fontsize=8)
+        ax2.set_yticklabels([c.capitalize() for c in crit_names], fontsize=8.5)
         ax2.invert_yaxis()
         ax2.set_xlim(0, 100)
-        ax2.set_xlabel("% of questions")
-        ax2.set_title("Per-criterion win/tie/loss\n(bars in comparison order: "
+        ax2.set_xlabel("Percentage of Questions (%)")
+        ax2.set_title("Per-Criterion Win / Tie / Loss\n("
                       + "; ".join(f"{_short(r['system_a'])} vs {_short(r['system_b'])}"
-                                  for r in with_criteria) + ")", fontsize=8)
+                                  for r in with_criteria) + ")", fontsize=8.5)
     return _save(fig, "win_rates.png", figures_dir)
 
 
@@ -301,21 +422,36 @@ def plot_latency_performance(results: dict, figures_dir: Optional[Path] = None):
     lat = dict(results.get("retrieval_latency_seconds", {}))
     cb_label = next((s for s in systems if _is_closed_book_label(s)), BASELINE_LABEL)
     lat.setdefault(cb_label, 0.0)
-    fig, ax = plt.subplots(figsize=(8, 5.5))
+    fig, ax = plt.subplots(figsize=(8.6, 5.5))
+    ys_all: List[float] = []
     for sys_name in systems:
         if sys_name not in lat:
             continue
         x = lat[sys_name] or 0.0
         std = ((breakdown.get(sys_name) or {}).get("retrieval_seconds_per_question") or {}).get("std")
         y = scores.get(sys_name, {}).get("overall_score", 0)
+        ys_all.append(float(y))
         style = _style(sys_name)
-        ax.errorbar(x, y, xerr=std if std else None, fmt=style["marker"], ms=11,
-                    color=style["color"], capsize=3, label=_short(sys_name))
-        ax.annotate(f"{x:.2f}s", (x, y), textcoords="offset points", xytext=(8, -4), fontsize=7)
-    ax.set_xlabel("Retrieval-only latency per question (s, mean +- std; generation excluded)")
-    ax.set_ylabel("Overall score (0-100)")
-    ax.set_title("Retrieval cost vs answer quality")
-    ax.legend(fontsize=8)
+        is_hero = is_hcad_label(sys_name)
+        ax.errorbar(
+            x, y, xerr=std if std else None, fmt=style["marker"],
+            ms=11.5 if is_hero else 9.5,
+            color=style["color"],
+            markeredgecolor=TEXT_DARK if is_hero else "white",
+            markeredgewidth=1.0, elinewidth=1.1, capsize=3,
+            label=_short(sys_name), zorder=4 if is_hero else 3,
+        )
+        ax.annotate(
+            f"{x:.2f}s", (x, y), textcoords="offset points", xytext=(8, -3),
+            fontsize=7.8, fontweight="bold" if is_hero else "normal",
+            color=TEXT_DARK if is_hero else TEXT_MUTED,
+        )
+    if ys_all:
+        ax.set_ylim(max(0.0, min(ys_all) - 8.0), min(104.0, max(ys_all) + 8.0))
+    ax.set_xlabel("Retrieval-Only Latency per Question (s, Mean ± SD)")
+    ax.set_ylabel("Overall Rubric Score (0–100)")
+    ax.set_title("Retrieval Latency vs. Answer Quality Trade-off")
+    ax.legend(fontsize=8.2, ncol=2 if len(systems) > 5 else 1, loc="best")
     return _save(fig, "latency_performance.png", figures_dir)
 
 
@@ -334,16 +470,18 @@ def plot_latency_breakdown(results: dict, figures_dir: Optional[Path] = None):
         [s for s in breakdown if s not in order]
     ret = [(breakdown[s]["retrieval_seconds_per_question"] or {}).get("mean") or 0.0 for s in systems]
     gen = [(breakdown[s]["generation_seconds"] or {}).get("mean") or 0.0 for s in systems]
-    fig, ax = plt.subplots(figsize=(max(7, 1.3 * len(systems) + 3), 4.8))
+    fig, ax = plt.subplots(figsize=(max(7.6, 1.25 * len(systems) + 3.0), 4.9))
     names = [_short(s) for s in systems]
-    b1 = ax.bar(names, ret, color="#0072B2", label="Retrieval (embed + search + graph + GS + gate)")
-    b2 = ax.bar(names, gen, bottom=ret, color="#E69F00", label="Generation (prefill + decode)")
-    ax.bar_label(b1, fmt="%.2f", label_type="center", fontsize=7, color="white")
-    ax.bar_label(b2, fmt="%.2f", label_type="center", fontsize=7)
-    ax.set_ylabel("Seconds per question (mean)")
-    ax.set_title("Latency decomposition: retrieval vs generation")
-    ax.legend(fontsize=8)
-    plt.setp(ax.get_xticklabels(), rotation=20, ha="right")
+    b1 = ax.bar(names, ret, color="#0072B2", edgecolor="white", linewidth=0.6,
+                label="Retrieval (Embed + Search + Graph + GS + Gate)")
+    b2 = ax.bar(names, gen, bottom=ret, color="#E69F00", edgecolor="white", linewidth=0.6,
+                label="Generation (Prefill + Decode)")
+    ax.bar_label(b1, fmt="%.2f", label_type="center", fontsize=7.5, fontweight="bold", color="white")
+    ax.bar_label(b2, fmt="%.2f", label_type="center", fontsize=7.5, fontweight="bold", color=TEXT_DARK)
+    ax.set_ylabel("Mean Seconds per Question (s)")
+    ax.set_title("End-to-End Latency Decomposition: Retrieval vs. Generation")
+    ax.legend(fontsize=8.2)
+    plt.setp(ax.get_xticklabels(), rotation=22, ha="right")
     return _save(fig, "latency_breakdown.png", figures_dir)
 
 
@@ -368,20 +506,28 @@ def plot_citation_grounding(results: dict, figures_dir: Optional[Path] = None):
         totals.append(c.get("total_citations", 0))
         mp = c.get("mean_precision")
         precisions.append(mp * 100.0 if mp is not None else 0.0)
-    fig, axes = plt.subplots(1, 3, figsize=(15, 4.6))
-    specs = [("Citation coverage (% of answers)", coverage, 100),
-             ("Total [Evidence i] citations", totals, None),
-             ("Mean citation precision (%)", precisions, 100)]
+    fig, axes = plt.subplots(1, 3, figsize=(15.5, 4.8))
+    specs = [("Citation Coverage (% of Answers)", coverage, 100),
+             ("Total Verified [Evidence i] Citations", totals, None),
+             ("Mean Citation Precision (%)", precisions, 100)]
     names = [_short(s) for s in systems]
     for ax, (title, ys, ymax) in zip(axes, specs):
-        bars = ax.bar(names, ys, color=[_style(s)["color"] for s in systems])
-        ax.bar_label(bars, fmt="%.1f", fontsize=7, padding=2)
-        ax.set_title(title, fontsize=10)
-        plt.setp(ax.get_xticklabels(), rotation=25, ha="right", fontsize=8)
+        bars = ax.bar(names, ys, color=[_style(s)["color"] for s in systems],
+                      edgecolor="white", linewidth=0.6)
+        for bar, s in zip(bars, systems):
+            if is_hcad_label(s):
+                bar.set_edgecolor(TEXT_DARK)
+                bar.set_linewidth(1.05)
+                bar.set_zorder(3)
+        ax.bar_label(bars, fmt="%.1f" if ymax else "%.0f", fontsize=7.5, padding=2.5)
+        ax.set_title(title, fontsize=10.2)
+        plt.setp(ax.get_xticklabels(), rotation=25, ha="right", fontsize=8.2)
         if ymax:
-            ax.set_ylim(0, ymax * 1.08)
-    fig.suptitle("Citation & evidence grounding (closed-book arm cites nothing by construction)",
-                 y=1.03)
+            ax.set_ylim(0, ymax * 1.12)
+        elif ys:
+            ax.set_ylim(0, max(1.0, max(ys)) * 1.15)
+    fig.suptitle("Citation & Evidence Grounding (Closed-Book Arm Cites Zero by Construction)",
+                 y=1.02)
     return _save(fig, "citation_grounding.png", figures_dir)
 
 
@@ -399,17 +545,19 @@ def plot_hallucination_tiers(hallu_path: Path | None = None,
     data = json.loads(Path(hallu_path).read_text(encoding="utf-8"))
     tiers = ["easy", "medium", "hard"]
     mode = data.get("evaluation_mode", "detector")
-    key, ylabel = ("hallucination_rate", "Hallucination rate") if mode == "system_answers" \
-        else ("f1", "F1")
+    if mode == "system_answers":
+        key, ylabel, bar_color = "hallucination_rate", "Hallucination Rate (Lower is Better)", "#D55E00"
+    else:
+        key, ylabel, bar_color = "f1", "Detection F1 Score (Higher is Better)", "#008060"
     ys = [float((data.get(t) or {}).get(key) or 0.0) for t in tiers]
     ns = [(data.get(t) or {}).get("n", "") for t in tiers]
-    fig, ax = plt.subplots(figsize=(6, 4))
-    bars = ax.bar([f"{t}\n(n={n})" if n != "" else t for t, n in zip(tiers, ns)], ys,
-                  color="#009E73")
-    ax.bar_label(bars, fmt="%.3f", fontsize=8)
-    ax.set_ylim(0, 1)
+    fig, ax = plt.subplots(figsize=(6.4, 4.3))
+    bars = ax.bar([f"{t.capitalize()}\n(n={n})" if n != "" else t.capitalize() for t, n in zip(tiers, ns)],
+                  ys, color=bar_color, edgecolor=TEXT_DARK, linewidth=0.75, width=0.55)
+    ax.bar_label(bars, fmt="%.3f", fontsize=8.8, fontweight="bold", padding=3)
+    ax.set_ylim(0, 1.08)
     ax.set_ylabel(ylabel)
-    ax.set_title(f"MedHallu ({mode}) - {data.get('system', 'system')}")
+    ax.set_title(f"MedHallu ({mode}) — {data.get('system', 'system')}")
     from src.config import safe_artifact_slug
     return _save(fig, f"hallucination_tiers_{safe_artifact_slug(str(data.get('system', 'system')))}.png",
                  figures_dir)

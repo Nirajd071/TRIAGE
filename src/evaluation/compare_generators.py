@@ -39,19 +39,7 @@ ARM_DISPLAY = {
     "hcad_no_gate": "w/o Gate",
     "hcad_no_aniso": "w/o Aniso",
 }
-ARM_COLORS = {
-    "closed_book": "#7f7f7f",
-    "bm25": "#E69F00",
-    "dense": "#0072B2",
-    "hybrid": "#56B4E9",
-    "reranker": "#332288",
-    "graphrag": "#117733",
-    "hcad": "#009E73",
-    "hcad_no_decoupling": "#CC79A7",
-    "hcad_no_gs": "#D55E00",
-    "hcad_no_gate": "#F0E442",
-    "hcad_no_aniso": "#882255",
-}
+ARM_COLORS = plots.ARM_PALETTE_BY_KEY
 
 
 def _read_json_from_source(source: Path, rel_path: str) -> Optional[Dict[str, Any]]:
@@ -207,10 +195,10 @@ def plot_multi_generator_dimensions(
     n_arms = len(present_arms)
     fig, axes = plt.subplots(
         len(DIMS_5), 1,
-        figsize=(max(9.0, 2.2 * n_gen + 2.5), 13.5),
+        figsize=(max(9.6, 2.3 * n_gen + 2.8), 14.0),
         sharex=True,
     )
-    width = 0.78 / n_arms
+    width = 0.80 / n_arms
     gen_labels = [s["generator_short"] for s, _ in entries]
 
     for row_idx, dim in enumerate(DIMS_5):
@@ -225,31 +213,30 @@ def plot_multi_generator_dimensions(
                 xs, ys, width=width * 0.94,
                 label=ARM_DISPLAY[arm_key] if row_idx == 0 else None,
                 color=ARM_COLORS[arm_key],
-                edgecolor="#1a1a1a" if is_hcad else "white",
-                linewidth=0.9 if is_hcad else 0.5,
+                **plots.bar_edge_kwargs(is_hcad),
             )
             ax.bar_label(
                 bars,
                 fmt="%.1f",
-                fontsize=7 if is_hcad else 6,
+                fontsize=7.2 if is_hcad else 6.1,
                 fontweight="bold" if is_hcad else "normal",
-                padding=2,
+                color=plots.TEXT_DARK if is_hcad else plots.TEXT_MUTED,
+                padding=2.2,
             )
         lo = max(0.0, min(vals_all) - 10.0) if vals_all else 0.0
-        hi = min(105.0, max(vals_all) + 6.0) if vals_all else 100.0
+        hi = min(106.0, max(vals_all) + 7.0) if vals_all else 100.0
         ax.set_ylim(lo, hi)
-        ax.set_ylabel("Score (%)", fontsize=9)
-        ax.set_title(dim.capitalize(), fontsize=10, fontweight="bold", pad=4)
-        ax.grid(axis="y", alpha=0.25, linestyle="--")
+        ax.set_ylabel("Score (%)", fontsize=9.5)
+        ax.set_title(dim.capitalize(), fontsize=10.5, fontweight="bold", pad=5)
 
     axes[-1].set_xticks(range(n_gen))
     axes[-1].set_xticklabels(gen_labels, fontsize=10, fontweight="bold")
     handles, labels = axes[0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="upper center", ncol=len(present_arms),
-               bbox_to_anchor=(0.5, 0.995), frameon=False, fontsize=9)
+    fig.legend(handles, labels, loc="upper center", ncol=min(7, len(present_arms)),
+               bbox_to_anchor=(0.5, 0.988), frameon=False, fontsize=9)
     fig.suptitle(
         f"Multi-Generator Evaluation Across 5 Rubric Dimensions (Judge: {entries[0][0]['judge']})",
-        fontsize=12, fontweight="bold", y=1.015,
+        fontsize=12.5, fontweight="bold", y=1.015,
     )
     return plots._save(fig, "multi_generator_dimensions.png", figures_dir)
 
@@ -271,9 +258,9 @@ def plot_multi_generator_overall(
     plt = plots.plt
     n_gen = len(entries)
     n_arms = len(present_arms)
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(max(11.0, 2.5 * n_gen + 5.0), 4.8))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(max(11.6, 2.5 * n_gen + 5.2), 5.0))
     gen_labels = [s["generator_short"] for s, _ in entries]
-    width = 0.78 / n_arms
+    width = 0.80 / n_arms
 
     all_ys: List[float] = []
     for arm_idx, arm_key in enumerate(present_arms):
@@ -284,46 +271,58 @@ def plot_multi_generator_overall(
         bars = ax1.bar(
             xs, ys, width=width * 0.94, label=ARM_DISPLAY[arm_key],
             color=ARM_COLORS[arm_key],
-            edgecolor="#1a1a1a" if is_hcad else "white",
-            linewidth=0.9 if is_hcad else 0.5,
+            **plots.bar_edge_kwargs(is_hcad),
         )
-        ax1.bar_label(bars, fmt="%.1f", fontsize=6.0 if n_arms > 5 else 6.5,
-                      fontweight="bold" if is_hcad else "normal", padding=2)
+        ax1.bar_label(
+            bars, fmt="%.1f", fontsize=6.4 if n_arms > 5 else 6.8,
+            fontweight="bold" if is_hcad else "normal",
+            color=plots.TEXT_DARK if is_hcad else plots.TEXT_MUTED,
+            padding=2.2,
+        )
 
     ax1.set_xticks(range(n_gen))
-    ax1.set_xticklabels(gen_labels, fontsize=9)
+    ax1.set_xticklabels(gen_labels, fontsize=9.2, fontweight="bold")
     lo = max(0.0, min(all_ys) - 10.0) if all_ys else 0.0
-    hi = min(105.0, max(all_ys) + 8.0) if all_ys else 105.0
+    hi = min(105.0, max(all_ys) + 11.0) if all_ys else 105.0
     ax1.set_ylim(lo, hi)
-    ax1.set_ylabel("Overall rubric score (0-100)")
-    ax1.set_title("Overall score by generator")
-    ax1.legend(fontsize=7.2, ncol=2)
-    ax1.grid(axis="y", alpha=0.25, linestyle="--")
+    ax1.set_ylabel("Overall Rubric Score (0–100)")
+    ax1.set_title("Overall Score by Generator")
+    ax1.legend(fontsize=7.6, ncol=min(3, (n_arms + 1) // 2), loc="upper left")
 
     xs_g = list(range(n_gen))
     has_graph = any(s.get("delta_vs_graphrag") is not None for s, _ in entries)
     d_cb = [float(s.get("delta_vs_closed_book") or 0.0) for s, _ in entries]
     d_den = [float(s.get("delta_vs_dense") or 0.0) for s, _ in entries]
+    delta_vals = d_cb + d_den
     if has_graph:
         d_gr = [float(s.get("delta_vs_graphrag") or 0.0) for s, _ in entries]
+        delta_vals += d_gr
         w2 = 0.25
-        b_cb = ax2.bar([x - w2 for x in xs_g], d_cb, width=w2, label="HCAD - Closed-Book", color="#009E73")
-        b_dn = ax2.bar(xs_g, d_den, width=w2, label="HCAD - Dense RAG", color="#0072B2")
-        b_gr = ax2.bar([x + w2 for x in xs_g], d_gr, width=w2, label="HCAD - GraphRAG", color="#117733")
-        ax2.bar_label(b_gr, fmt="%+.1f", fontsize=7.0, padding=2)
+        b_cb = ax2.bar([x - w2 for x in xs_g], d_cb, width=w2, label="HCAD − Closed-Book",
+                       color=ARM_COLORS["hcad"], edgecolor="white", linewidth=0.6)
+        b_dn = ax2.bar(xs_g, d_den, width=w2, label="HCAD − Dense RAG",
+                       color=ARM_COLORS["dense"], edgecolor="white", linewidth=0.6)
+        b_gr = ax2.bar([x + w2 for x in xs_g], d_gr, width=w2, label="HCAD − GraphRAG",
+                       color=ARM_COLORS["graphrag"], edgecolor="white", linewidth=0.6)
+        ax2.bar_label(b_gr, fmt="%+.1f", fontsize=7.2, padding=2.5)
     else:
         w2 = 0.34
-        b_cb = ax2.bar([x - w2 / 2 for x in xs_g], d_cb, width=w2, label="HCAD - Closed-Book", color="#009E73")
-        b_dn = ax2.bar([x + w2 / 2 for x in xs_g], d_den, width=w2, label="HCAD - Dense RAG", color="#0072B2")
-    ax2.axhline(0.0, color="#333333", linewidth=0.9)
-    ax2.bar_label(b_cb, fmt="%+.1f", fontsize=7.0 if has_graph else 7.5, padding=2)
-    ax2.bar_label(b_dn, fmt="%+.1f", fontsize=7.0 if has_graph else 7.5, padding=2)
+        b_cb = ax2.bar([x - w2 / 2 for x in xs_g], d_cb, width=w2, label="HCAD − Closed-Book",
+                       color=ARM_COLORS["hcad"], edgecolor="white", linewidth=0.6)
+        b_dn = ax2.bar([x + w2 / 2 for x in xs_g], d_den, width=w2, label="HCAD − Dense RAG",
+                       color=ARM_COLORS["dense"], edgecolor="white", linewidth=0.6)
+    ax2.axhline(0.0, color="#334155", linewidth=0.95)
+    ax2.bar_label(b_cb, fmt="%+.1f", fontsize=7.2 if has_graph else 7.8, fontweight="bold", padding=2.5)
+    ax2.bar_label(b_dn, fmt="%+.1f", fontsize=7.2 if has_graph else 7.8, padding=2.5)
+    if delta_vals:
+        d_lo = min(0.0, min(delta_vals) - 2.0)
+        d_hi = max(delta_vals) + 2.5
+        ax2.set_ylim(d_lo, d_hi)
     ax2.set_xticks(xs_g)
-    ax2.set_xticklabels(gen_labels, fontsize=9)
-    ax2.set_ylabel("Score delta (points)")
-    ax2.set_title("HCAD-RAG gain over baselines")
-    ax2.legend(fontsize=8)
-    ax2.grid(axis="y", alpha=0.25, linestyle="--")
+    ax2.set_xticklabels(gen_labels, fontsize=9.2, fontweight="bold")
+    ax2.set_ylabel("Rubric Score Gain (Points)")
+    ax2.set_title("HCAD-RAG Advantage Over Baselines")
+    ax2.legend(fontsize=8.0, loc="upper left")
 
     return plots._save(fig, "multi_generator_overall.png", figures_dir)
 
@@ -343,7 +342,7 @@ def plot_multi_generator_ablations(
     plt = plots.plt
     n_gen = len(entries)
     n_arms = len(arms_show)
-    fig, ax = plt.subplots(figsize=(max(8.5, 2.4 * n_gen + 3.0), 4.8))
+    fig, ax = plt.subplots(figsize=(max(9.0, 2.4 * n_gen + 3.2), 5.0))
     width = 0.78 / n_arms
     gen_labels = [s["generator_short"] for s, _ in entries]
     vals: List[float] = []
@@ -354,18 +353,21 @@ def plot_multi_generator_ablations(
         is_full = arm_key == "hcad"
         bars = ax.bar(
             xs, ys, width=width * 0.94, label=ARM_DISPLAY[arm_key],
-            color=ARM_COLORS[arm_key], edgecolor="#1a1a1a" if is_full else "white",
-            linewidth=0.9 if is_full else 0.5,
+            color=ARM_COLORS[arm_key], **plots.bar_edge_kwargs(is_full),
         )
-        ax.bar_label(bars, fmt="%.1f", fontsize=7.0, fontweight="bold" if is_full else "normal", padding=2)
+        ax.bar_label(
+            bars, fmt="%.1f", fontsize=7.6 if is_full else 6.8,
+            fontweight="bold" if is_full else "normal",
+            color=plots.TEXT_DARK if is_full else plots.TEXT_MUTED, padding=2.5,
+        )
     ax.set_xticks(range(n_gen))
-    ax.set_xticklabels(gen_labels, fontsize=9)
+    ax.set_xticklabels(gen_labels, fontsize=9.5, fontweight="bold")
     if vals:
-        ax.set_ylim(max(0.0, min(vals) - 10.0), min(105.0, max(vals) + 8.0))
-    ax.set_ylabel("Overall rubric score (0-100)")
-    ax.set_title("HCAD-RAG Component Ablations Across Generators")
-    ax.legend(fontsize=8, ncol=min(5, len(arms_show)))
-    ax.grid(axis="y", alpha=0.25, linestyle="--")
+        ax.set_ylim(max(0.0, min(vals) - 10.0), min(105.0, max(vals) + 10.0))
+    ax.set_ylabel("Overall Rubric Score (0–100)")
+    ax.set_title("HCAD-RAG Component Ablations Across Generators", pad=26)
+    ax.legend(fontsize=8.2, ncol=min(5, len(arms_show)), loc="lower center",
+              bbox_to_anchor=(0.5, 1.01), frameon=False)
     return plots._save(fig, "multi_generator_ablations.png", figures_dir)
 
 
@@ -381,7 +383,7 @@ def plot_multi_generator_external(
     plt = plots.plt
     n_panels = int(has_mir) + int(has_med)
     n_gen = len(entries)
-    fig, axes = plt.subplots(1, n_panels, figsize=(6.2 * n_panels, 4.6))
+    fig, axes = plt.subplots(1, n_panels, figsize=(6.4 * n_panels, 4.8))
     if n_panels == 1:
         axes = [axes]
     gen_labels = [s["generator_short"] for s, _ in entries]
@@ -391,27 +393,28 @@ def plot_multi_generator_external(
         ax = axes[p_idx]
         p_idx += 1
         mir_series = [
-            ("mirage_cb_acc", "Closed-Book", "#7f7f7f"),
-            ("mirage_dense_acc", "Dense RAG", "#0072B2"),
-            ("mirage_graphrag_acc", "GraphRAG", "#117733"),
-            ("mirage_hcad_acc", "HCAD-RAG", "#009E73"),
+            ("mirage_cb_acc", "Closed-Book", ARM_COLORS["closed_book"], False),
+            ("mirage_dense_acc", "Dense RAG", ARM_COLORS["dense"], False),
+            ("mirage_graphrag_acc", "GraphRAG", ARM_COLORS["graphrag"], False),
+            ("mirage_hcad_acc", "HCAD-RAG", ARM_COLORS["hcad"], True),
         ]
-        mir_series = [(k, lbl, col) for k, lbl, col in mir_series if any(s.get(k) is not None for s, _ in entries)]
+        mir_series = [(k, lbl, col, hero) for k, lbl, col, hero in mir_series if any(s.get(k) is not None for s, _ in entries)]
         w = 0.78 / max(1, len(mir_series))
-        for i, (k, lbl, col) in enumerate(mir_series):
+        for i, (k, lbl, col, is_hero) in enumerate(mir_series):
             bars = ax.bar(
                 [x + (i - (len(mir_series) - 1) / 2) * w for x in xs],
                 [float(s.get(k) or 0.0) * 100.0 for s, _ in entries],
                 width=w * 0.94, label=lbl, color=col,
+                **plots.bar_edge_kwargs(is_hero),
             )
-            ax.bar_label(bars, fmt="%.1f", fontsize=7.0, padding=2)
+            ax.bar_label(bars, fmt="%.1f", fontsize=7.2 if is_hero else 6.8,
+                         fontweight="bold" if is_hero else "normal", padding=2.2)
         ax.set_xticks(xs)
-        ax.set_xticklabels(gen_labels, fontsize=8.5)
-        ax.set_ylim(0, 100)
+        ax.set_xticklabels(gen_labels, fontsize=8.8, fontweight="bold")
+        ax.set_ylim(0, 108)
         ax.set_ylabel("Accuracy (%)")
         ax.set_title("MIRAGE (MedQA + PubMedQA)")
-        ax.legend(fontsize=7.5)
-        ax.grid(axis="y", alpha=0.25, linestyle="--")
+        ax.legend(fontsize=7.8, loc="upper right", ncol=2 if len(mir_series) > 2 else 1)
     if has_med:
         ax = axes[p_idx]
         med_series = [
@@ -419,21 +422,21 @@ def plot_multi_generator_external(
             ("medhallu_det_acc", "Detector Accuracy (% ↑)", "#0072B2"),
         ]
         med_series = [(k, lbl, col) for k, lbl, col in med_series if any(s.get(k) is not None for s, _ in entries)]
-        w = 0.68 / max(1, len(med_series))
+        w = 0.64 / max(1, len(med_series))
         for i, (k, lbl, col) in enumerate(med_series):
             bars = ax.bar(
                 [x + (i - (len(med_series) - 1) / 2) * w for x in xs],
                 [float(s.get(k) or 0.0) * 100.0 for s, _ in entries],
                 width=w * 0.94, label=lbl, color=col,
+                edgecolor="white", linewidth=0.6,
             )
-            ax.bar_label(bars, fmt="%.1f", fontsize=7.5, padding=2)
+            ax.bar_label(bars, fmt="%.1f", fontsize=7.6, fontweight="bold", padding=2.5)
         ax.set_xticks(xs)
-        ax.set_xticklabels(gen_labels, fontsize=8.5)
-        ax.set_ylim(0, 105)
+        ax.set_xticklabels(gen_labels, fontsize=8.8, fontweight="bold")
+        ax.set_ylim(0, 108)
         ax.set_ylabel("Percentage (%)")
         ax.set_title("MedHallu Benchmark")
-        ax.legend(fontsize=7.5)
-        ax.grid(axis="y", alpha=0.25, linestyle="--")
+        ax.legend(fontsize=7.8, loc="upper right")
     return plots._save(fig, "multi_generator_external.png", figures_dir)
 
 

@@ -155,3 +155,26 @@ def test_win_rate_figure_has_no_ghost_series():
     rows = plots.win_rate_rows(res)
     assert {r["comparison"] for r in rows} == set(res["selection_based_assessment"])
     assert not any("ablation" in r["comparison"].lower() for r in rows)
+
+
+def test_publication_1000_dpi_and_vector_pdf(tmp_path, monkeypatch):
+    """Research-paper figures default to 1000 DPI PNG alongside vector PDF."""
+    import struct
+    from src.evaluation import plots
+
+    monkeypatch.delenv("HCAD_FIGURE_DPI", raising=False)
+    monkeypatch.delenv("HCAD_SAVE_PDF", raising=False)
+    assert plots.figure_dpi() == 1000
+
+    out = plots.plot_difficulty_tiers(plots.normalize_results(_current_results()), figures_dir=tmp_path)
+    assert out is not None and out.exists()
+    assert out.with_suffix(".pdf").exists()
+
+    # Verify PNG pHYs chunk reports 1000 DPI (~39370 pixels per meter)
+    raw = out.read_bytes()
+    idx = raw.find(b"pHYs")
+    assert idx != -1
+    ppux, ppuy, unit = struct.unpack(">IIB", raw[idx + 4:idx + 13])
+    assert unit == 1
+    assert abs(ppux * 0.0254 - 1000) < 1.0
+    assert abs(ppuy * 0.0254 - 1000) < 1.0

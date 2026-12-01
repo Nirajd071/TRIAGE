@@ -229,27 +229,58 @@ def polarity_rows(polarity: Dict[str, Any]) -> List[Dict[str, Any]]:
 # Extra figures
 # ---------------------------------------------------------------------------
 
+_EXTRA_SHORT_LABELS = {
+    "closed_book": "Closed-Book",
+    "rel_prefix": "Rel-Prefix",
+    "hcad_kg": "HCAD + KG",
+}
+
+
+def _display_arm_label(arm: str) -> str:
+    from src.config import ARM_SHORT_LABELS
+    return _EXTRA_SHORT_LABELS.get(arm, ARM_SHORT_LABELS.get(arm, arm))
+
+
 def plot_polarity(rows: List[Dict[str, Any]], k: int, figures_dir: Path) -> Optional[Path]:
     if not rows:
         return None
     plt = plots.plt
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
+    fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.4))
     arms = [r["arm"] for r in rows]
+    labels = [_display_arm_label(a) for a in arms]
     rec = [r["polarity_recall_at_k"] for r in rows]
     err = [r["polarity_error_rate"] for r in rows]
     lo = [max(0.0, e - r["error_ci_low"]) for e, r in zip(err, rows)]
     hi = [max(0.0, r["error_ci_high"] - e) for e, r in zip(err, rows)]
-    b = axes[0].bar(arms, rec, color="#0072B2")
-    axes[0].bar_label(b, fmt="%.2f", fontsize=8)
-    axes[0].set_ylim(0, 1.05)
-    axes[0].set_title(f"Polarity Recall@{k} (higher is better)")
-    b = axes[1].bar(arms, err, yerr=[lo, hi], capsize=3, color="#D55E00")
-    axes[1].bar_label(b, fmt="%.2f", fontsize=8, padding=6)
-    axes[1].set_ylim(0, 1.05)
-    axes[1].set_title("Polarity Error Rate (lower is better; 95% CI)")
+
+    rec_cols = [plots.ARM_PALETTE_BY_KEY["hcad"] if a in ("hcad", "hcad_kg") else "#0072B2" for a in arms]
+    b1 = axes[0].bar(labels, rec, color=rec_cols, edgecolor="white", linewidth=0.6)
+    for bar, a in zip(b1, arms):
+        if a in ("hcad", "hcad_kg"):
+            bar.set_edgecolor(plots.TEXT_DARK)
+            bar.set_linewidth(1.05)
+    axes[0].bar_label(b1, fmt="%.2f", fontsize=8.2, padding=2.5)
+    axes[0].set_ylim(0, 1.10)
+    axes[0].set_ylabel(f"Polarity Recall@{k}")
+    axes[0].set_title(f"Polarity Recall@{k} (Higher is Better)")
+
+    err_cols = [plots.ARM_PALETTE_BY_KEY["hcad"] if a in ("hcad", "hcad_kg") else "#D55E00" for a in arms]
+    b2 = axes[1].bar(
+        labels, err, yerr=[lo, hi], capsize=3,
+        error_kw={"elinewidth": 1.0, "ecolor": "#334155"},
+        color=err_cols, edgecolor="white", linewidth=0.6,
+    )
+    for bar, a in zip(b2, arms):
+        if a in ("hcad", "hcad_kg"):
+            bar.set_edgecolor(plots.TEXT_DARK)
+            bar.set_linewidth(1.05)
+    axes[1].bar_label(b2, fmt="%.2f", fontsize=8.2, padding=6)
+    axes[1].set_ylim(0, 1.10)
+    axes[1].set_ylabel("Polarity Error Rate")
+    axes[1].set_title("Polarity Error Rate (Lower is Better; 95% CI)")
     for ax in axes:
-        plt.setp(ax.get_xticklabels(), rotation=20, ha="right")
-    fig.suptitle("Indication vs contraindication paired-polarity benchmark")
+        plt.setp(ax.get_xticklabels(), rotation=22, ha="right", fontsize=8.5)
+    fig.suptitle("Clinical Polarity Sensitivity: Indication vs. Contraindication Retrieval", y=1.02)
     return plots._save(fig, "polarity_benchmark.png", figures_dir)
 
 
@@ -258,28 +289,33 @@ def plot_external_benchmarks(ext_rows: List[Dict[str, Any]], figures_dir: Path) 
     if not ext_rows:
         return None
     benchmarks = list(dict.fromkeys(r["benchmark"] for r in ext_rows))
+    pretty_title = {
+        "NevIR": "NevIR (Pair Accuracy)",
+        "ExcluIR": "ExcluIR (Exclusion Accuracy)",
+        "MIRAGE": "MIRAGE (Clinical MCQ Accuracy)",
+    }
     plt = plots.plt
-    fig, axes = plt.subplots(1, len(benchmarks), figsize=(5.2 * len(benchmarks), 4.2))
+    fig, axes = plt.subplots(1, len(benchmarks), figsize=(5.3 * len(benchmarks), 4.4))
     if len(benchmarks) == 1:
         axes = [axes]
-    palette = {
-        "closed_book": "#7f7f7f", "bm25": "#E69F00", "dense": "#0072B2",
-        "hybrid": "#56B4E9", "reranker": "#332288", "rel_prefix": "#AA4499",
-        "graphrag": "#117733", "hcad": "#009E73",
-    }
     for ax, bname in zip(axes, benchmarks):
         sub = [r for r in ext_rows if r["benchmark"] == bname]
         arms = [r["arm"] for r in sub]
+        labels = [_display_arm_label(a) for a in arms]
         vals = [float(r["score"]) * 100.0 for r in sub]
-        cols = [palette.get(a, "#666666") for a in arms]
-        bars = ax.bar(arms, vals, color=cols)
-        ax.bar_label(bars, fmt="%.1f", fontsize=7.5, padding=2)
-        ax.set_ylim(0, 105)
+        cols = [plots.ARM_PALETTE_BY_KEY.get(a, "#6E7781") for a in arms]
+        bars = ax.bar(labels, vals, color=cols, edgecolor="white", linewidth=0.6)
+        for bar, a in zip(bars, arms):
+            if a == "hcad":
+                bar.set_edgecolor(plots.TEXT_DARK)
+                bar.set_linewidth(1.05)
+                bar.set_zorder(3)
+        ax.bar_label(bars, fmt="%.1f", fontsize=7.8, padding=2.5)
+        ax.set_ylim(0, 108)
         ax.set_ylabel("Accuracy (%)")
-        ax.set_title(f"{bname} ({sub[0]['metric']})")
-        plt.setp(ax.get_xticklabels(), rotation=22, ha="right", fontsize=8)
-        ax.grid(axis="y", alpha=0.25, linestyle="--")
-    fig.suptitle("External Polarity, Exclusion, and Clinical MCQ Benchmarks")
+        ax.set_title(pretty_title.get(bname, f"{bname} ({sub[0]['metric']})"))
+        plt.setp(ax.get_xticklabels(), rotation=24, ha="right", fontsize=8.3)
+    fig.suptitle("External Polarity, Exclusion, and Clinical MCQ Benchmarks", y=1.02)
     return plots._save(fig, "external_benchmarks.png", figures_dir)
 
 
@@ -300,34 +336,54 @@ def plot_methodology(figures_dir: Path, results: Optional[Dict[str, Any]] = None
         stage_lat = {k: (v or {}).get("mean")
                      for k, v in (hcad.get("retrieval_stage_seconds") or {}).items()}
     n = len(PIPELINE_STAGES)
-    fig, ax = plt.subplots(figsize=(3.3 * n, 3.6))
-    ax.set_xlim(0, 3.3 * n)
-    ax.set_ylim(0, 3.6)
+    fig, ax = plt.subplots(figsize=(3.4 * n, 3.85))
+    ax.set_xlim(0, 3.4 * n)
+    ax.set_ylim(0, 3.85)
     ax.axis("off")
-    palette = ["#E8F1FA", "#E6F4EA", "#FDF1E3", "#F3E8F7", "#E9F6F3"]
-    edge = ["#0072B2", "#009E73", "#E69F00", "#CC79A7", "#117A65"]
+    accent = ["#0072B2", "#6A3D9A", "#008060", "#B7791F", "#0F5E4D"]
+    header_tint = ["#EBF4FA", "#F2EDF7", "#E6F4F0", "#FBF5EA", "#E8F2F0"]
     for i, st in enumerate(PIPELINE_STAGES):
-        x = 0.15 + i * 3.3
-        box = FancyBboxPatch((x, 0.35), 2.85, 2.9, boxstyle="round,pad=0.04,rounding_size=0.12",
-                             fc=palette[i % 5], ec=edge[i % 5], lw=1.6)
-        ax.add_patch(box)
-        ax.text(x + 1.425, 2.95, f"Stage {st.number}", ha="center", va="center",
-                fontsize=9, color=edge[i % 5], fontweight="bold")
-        ax.text(x + 1.425, 2.55, st.name, ha="center", va="center", fontsize=10,
-                fontweight="bold", wrap=True)
-        ax.text(x + 1.425, 1.75, _wrap(st.summary, 34), ha="center", va="center", fontsize=7.2)
-        ax.text(x + 1.425, 0.85, _wrap("in: " + st.inputs + "\nout: " + st.outputs, 36),
-                ha="center", va="center", fontsize=6.6, color="#333333", style="italic")
+        x = 0.14 + i * 3.4
+        col = accent[i % len(accent)]
+        tint = header_tint[i % len(header_tint)]
+        card = FancyBboxPatch(
+            (x, 0.25), 2.96, 3.15,
+            boxstyle="round,pad=0.04,rounding_size=0.12",
+            fc="#F8FAFC", ec=col, lw=1.6,
+        )
+        ax.add_patch(card)
+        header = FancyBboxPatch(
+            (x + 0.06, 2.86), 2.84, 0.46,
+            boxstyle="round,pad=0.02,rounding_size=0.08",
+            fc=tint, ec="none",
+        )
+        ax.add_patch(header)
+        ax.text(x + 1.48, 3.09, f"Stage {st.number}", ha="center", va="center",
+                fontsize=9.2, color=col, fontweight="bold")
+        ax.text(x + 1.48, 2.50, _wrap(st.name, 22), ha="center", va="center", fontsize=9.8,
+                color=plots.TEXT_DARK, fontweight="bold", linespacing=1.18)
+        ax.text(x + 1.48, 1.76, _wrap(st.summary, 33), ha="center", va="center",
+                fontsize=7.4, color="#1E293B", linespacing=1.28)
+        ax.text(x + 1.48, 0.88, _wrap("in: " + st.inputs + "\nout: " + st.outputs, 35),
+                ha="center", va="center", fontsize=6.7, color=plots.TEXT_MUTED,
+                style="italic", linespacing=1.22)
         lat = stage_lat.get(st.timing_key)
         if lat is not None:
-            ax.text(x + 1.425, 0.5, f"{lat * 1000:.0f} ms", ha="center", fontsize=7,
-                    color=edge[i % 5])
+            badge = FancyBboxPatch(
+                (x + 0.96, 0.31), 1.04, 0.28,
+                boxstyle="round,pad=0.02,rounding_size=0.08",
+                fc=tint, ec=col, lw=0.8,
+            )
+            ax.add_patch(badge)
+            ax.text(x + 1.48, 0.45, f"{lat * 1000:.0f} ms", ha="center", va="center",
+                    fontsize=7.2, fontweight="bold", color=col)
         if i < n - 1:
-            ax.add_patch(FancyArrowPatch((x + 2.95, 1.8), (x + 3.4, 1.8),
-                                         arrowstyle="-|>", mutation_scale=14, lw=1.4,
-                                         color="#444444"))
-    ax.set_title("HCAD-RAG methodology: five-stage relation-aware retrieval pipeline",
-                 fontsize=12)
+            ax.add_patch(FancyArrowPatch(
+                (x + 3.06, 1.85), (x + 3.48, 1.85),
+                arrowstyle="-|>", mutation_scale=15, lw=1.7, color="#334155",
+            ))
+    ax.set_title("HCAD-RAG Methodology: Five-Stage Relation-Aware Retrieval Pipeline",
+                 fontsize=12.5, fontweight="bold", pad=10, color=plots.TEXT_DARK)
     return plots._save(fig, "methodology_pipeline.png", figures_dir)
 
 

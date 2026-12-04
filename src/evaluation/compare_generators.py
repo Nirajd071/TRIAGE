@@ -177,6 +177,7 @@ def summarize_generator_run(source: Path) -> Tuple[Dict[str, Any], Dict[str, Dic
         "mirage_hcad_acc": round(float(mir_hcad), 3) if mir_hcad is not None else None,
         "medhallu_hal_rate": round(float(med_hal), 3) if med_hal is not None else None,
         "medhallu_det_acc": round(float(med_det_acc), 3) if med_det_acc is not None else None,
+        "_timestamp": str(bp.get("timestamp") or ""),
     }
     return summary, per_arm_dims
 
@@ -288,11 +289,14 @@ def plot_multi_generator_overall(
     ax1.set_xticks(range(n_gen))
     ax1.set_xticklabels(gen_labels, fontsize=9.2, fontweight="bold")
     lo = max(0.0, min(all_ys) - 10.0) if all_ys else 0.0
-    hi = min(105.0, max(all_ys) + 11.0) if all_ys else 105.0
+    hi = min(105.0, max(all_ys) + 8.0) if all_ys else 105.0
     ax1.set_ylim(lo, hi)
     ax1.set_ylabel("Overall Rubric Score (0–100)")
     ax1.set_title("Overall Score by Generator")
-    ax1.legend(fontsize=7.6, ncol=min(3, (n_arms + 1) // 2), loc="upper left")
+    ax1.legend(
+        fontsize=7.8, ncol=min(4, n_arms), loc="upper center",
+        bbox_to_anchor=(0.5, -0.14), frameon=False,
+    )
 
     xs_g = list(range(n_gen))
     has_graph = any(s.get("delta_vs_graphrag") is not None for s, _ in entries)
@@ -445,12 +449,33 @@ def plot_multi_generator_external(
     return plots._save(fig, "multi_generator_external.png", figures_dir)
 
 
+def _deduplicate_generator_entries(
+    entries: Sequence[Tuple[Dict[str, Any], Dict[str, Dict[str, float]]]],
+) -> List[Tuple[Dict[str, Any], Dict[str, Dict[str, float]]]]:
+    """Keep the newest / most complete run when duplicate (generator, judge) sources exist."""
+    best: Dict[Tuple[str, str], Tuple[Tuple[int, str, int], Dict[str, Any], Dict[str, Dict[str, float]]]] = {}
+    for idx, (summary, dims) in enumerate(entries):
+        cleaned = dict(summary)
+        ts = str(cleaned.pop("_timestamp", "") or "")
+        arm_count = sum(1 for k in ARM_KEYS if cleaned.get(k) is not None)
+        ext_count = sum(
+            1 for k in ("polarity_pair_acc", "mirage_hcad_acc", "medhallu_hal_rate", "medhallu_det_acc")
+            if cleaned.get(k) is not None
+        )
+        rank = (arm_count + ext_count, ts, idx)
+        key = (str(cleaned.get("generator", "")), str(cleaned.get("judge", "")))
+        if key not in best or rank > best[key][0]:
+            best[key] = (rank, cleaned, dims)
+    return [(s, d) for _, s, d in sorted(best.values(), key=lambda x: x[0][2])]
+
+
 def compare_generator_sources(
     sources: Sequence[Path],
     output_dir: Optional[Path] = None,
     figures_dir: Optional[Path] = None,
 ) -> List[Dict[str, Any]]:
-    entries = [summarize_generator_run(Path(s)) for s in sources]
+    raw_entries = [summarize_generator_run(Path(s)) for s in sources]
+    entries = _deduplicate_generator_entries(raw_entries)
     rows = [s for s, _ in entries]
     out_dir = Path(output_dir or (RESULTS_DIR / "tables"))
     fig_dir = Path(figures_dir or FIGURES_DIR)

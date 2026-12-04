@@ -283,5 +283,49 @@ class TestHallucinationEvaluator(unittest.TestCase):
             written = [json.loads(l) for l in ckpt.read_text(encoding="utf-8").splitlines() if l.strip()]
             self.assertEqual(written[-1].get("prompt_style"), "concise_qa")
 
+    def test_system_answers_runs_two_phase_generation_before_classification(self):
+        evaluator = HallucinationEvaluator()
+        evaluator._data = [
+            {"Question": f"Q{i}", "Knowledge": [f"K{i}"], "Ground Truth": f"G{i}",
+             "Hallucinated Answer": f"H{i}", "Difficulty Level": "easy"}
+            for i in range(3)
+        ]
+        call_trace = []
+
+        class _RetrieverSystem:
+            model_name = "llama3.1:8b-instruct-q4_K_M"
+            def retrieve(self, q):
+                return [{"document": q, "score": 0.9}]
+            def retrieve_and_generate(self, q):
+                raise AssertionError("should use concise two-phase generation")
+
+        def _fake_gen(msgs):
+            call_trace.append("gen")
+            return "concise factual answer"
+
+        fake_client = MagicMock()
+        fake_client.chat.side_effect = _fake_gen
+
+        def _fake_clf(**kw):
+            call_trace.append("clf")
+            return {"message": {"content": "FAITHFUL"}}
+
+        ollama = types.ModuleType("ollama")
+        ollama.chat = MagicMock(side_effect=_fake_clf)
+
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(
+            sys.modules, {"ollama": ollama}
+        ), patch(
+            "src.core.llm_client.UnifiedLLMClient", return_value=fake_client
+        ), patch(
+            "src.evaluation.hallucination_evaluator.TABLES_DIR", Path(temp_dir)
+        ), patch(
+            "src.evaluation.hallucination_evaluator.HALLU_DIR", Path(temp_dir) / "h"
+        ), patch("src.wandb_tracking.WANDB_MODE", "disabled"):
+            res = evaluator.evaluate(_RetrieverSystem(), num_samples=None, system_name="Dense RAG")
+
+        self.assertEqual(call_trace, ["gen", "gen", "gen", "clf", "clf", "clf"])
+        self.assertEqual(res["overall"]["hallucination_rate"], 0.0)
+
 if __name__ == "__main__":
     unittest.main()

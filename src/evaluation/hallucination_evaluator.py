@@ -250,68 +250,113 @@ class HallucinationEvaluator:
                                "sample %d: %r (counted as invalid)", sample_index, prediction)
             return label
 
-        with open(ckpt_path, "a", encoding="utf-8") as ckpt:
-            for sample_index, item in enumerate(data):
-                question = item.get("Question", item.get("question", ""))
-                knowledge_value = item.get("Knowledge", item.get("knowledge", ""))
-                if isinstance(knowledge_value, (list, tuple)):
-                    knowledge = "\n".join(str(part) for part in knowledge_value if part)
-                else:
-                    knowledge = str(knowledge_value or "")
-                gt_answer = item.get("Ground Truth", item.get("ground_truth", ""))
-                hallu_answer = item.get(
-                    "Hallucinated Answer", item.get("hallucinated_answer", "")
+        parsed_items = []
+        for sample_index, item in enumerate(data):
+            question = item.get("Question", item.get("question", ""))
+            knowledge_value = item.get("Knowledge", item.get("knowledge", ""))
+            if isinstance(knowledge_value, (list, tuple)):
+                knowledge = "\n".join(str(part) for part in knowledge_value if part)
+            else:
+                knowledge = str(knowledge_value or "")
+            gt_answer = item.get("Ground Truth", item.get("ground_truth", ""))
+            hallu_answer = item.get(
+                "Hallucinated Answer", item.get("hallucinated_answer", "")
+            )
+            difficulty = str(
+                item.get("Difficulty Level", item.get("difficulty_level", "medium"))
+                or "medium"
+            ).lower().strip()
+            if not question or not knowledge or not gt_answer or not hallu_answer:
+                raise ValueError(
+                    f"MedHallu sample {sample_index} is missing question, knowledge, "
+                    "ground-truth answer, or hallucinated answer"
                 )
-                difficulty = str(
-                    item.get("Difficulty Level", item.get("difficulty_level", "medium"))
-                    or "medium"
-                ).lower().strip()
-                if not question or not knowledge or not gt_answer or not hallu_answer:
-                    raise ValueError(
-                        f"MedHallu sample {sample_index} is missing question, knowledge, "
-                        "ground-truth answer, or hallucinated answer"
-                    )
-                if difficulty not in self.DIFFICULTY_LEVELS:
-                    raise ValueError(
-                        f"MedHallu sample {sample_index} has unknown difficulty "
-                        f"{difficulty!r}"
-                    )
+            if difficulty not in self.DIFFICULTY_LEVELS:
+                raise ValueError(
+                    f"MedHallu sample {sample_index} has unknown difficulty "
+                    f"{difficulty!r}"
+                )
+            parsed_items.append((sample_index, question, knowledge, gt_answer, hallu_answer, difficulty))
 
+        # Two-phase batching for system_answers: generate ALL uncached answers while
+        # the generator is resident in VRAM, then classify ALL answers while the
+        # classifier is resident. Avoids 400 disk-to-GPU swaps when max_loaded=1.
+        generated_by_idx: dict[int, str] = {}
+        if eval_mode == "system_answers":
+            gen_cache_path = HALLU_DIR / f"medhallu_{safe_name}_gen_cache.jsonl"
+            gen_prompt_style = "concise_qa" if _uses_concise else "legacy"
+            if resume and gen_cache_path.exists():
+                for line in gen_cache_path.read_text(encoding="utf-8").splitlines():
+                    try:
+                        grow = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if (grow.get("seed") == seed and grow.get("n_requested") == num_samples
+                            and grow.get("system_model", LLM_MODEL) == LLM_MODEL
+                            and grow.get("prompt_style") == gen_prompt_style
+                            and isinstance(grow.get("generated"), str)):
+                        generated_by_idx[grow["sample_index"]] = grow["generated"]
+
+            pending_gen = [
+                (sample_index, question)
+                for sample_index, question, *_ in parsed_items
+                if sample_index not in done and sample_index not in generated_by_idx
+            ]
+            if pending_gen:
+                with open(gen_cache_path, "a", encoding="utf-8") as gckpt:
+                    for pos, (sample_index, question) in enumerate(pending_gen, 1):
+                        try:
+                            if _uses_concise:
+                                import src.config as _cfg
+                                from src.core.llm_client import UnifiedLLMClient
+                                from src.core.prompt_builder import PromptBuilder as _PB
+
+                                contexts = system.retrieve(question) if _has_retrieve else None
+                                qa_msgs = _PB().build_concise_qa_prompt(question, contexts=contexts)
+                                sys_model = next(
+                                    (
+                                        m for m in (
+                                            getattr(system, "model_name", None),
+                                            getattr(system, "model", None),
+                                            getattr(getattr(system, "llm", None), "model", None),
+                                        )
+                                        if isinstance(m, str) and m
+                                    ),
+                                    _cfg.LLM_MODEL,
+                                )
+                                generated = UnifiedLLMClient(
+                                    model=sys_model,
+                                    temperature=_cfg.LLM_TEMPERATURE,
+                                    max_tokens=256,
+                                ).chat(qa_msgs)
+                            else:
+                                generated = system.retrieve_and_generate(question)
+                        except Exception as exc:
+                            logger.warning("System generation failed for MedHallu sample %d: %s",
+                                           sample_index, exc)
+                            generated = ""
+                        generated_str = generated if isinstance(generated, str) else ""
+                        generated_by_idx[sample_index] = generated_str
+                        if generated_str.strip() and not generated_str.strip().startswith("[Error"):
+                            gckpt.write(json.dumps({
+                                "sample_index": sample_index,
+                                "seed": seed,
+                                "n_requested": num_samples,
+                                "system_model": LLM_MODEL,
+                                "prompt_style": gen_prompt_style,
+                                "generated": generated_str,
+                            }) + "\n")
+                            gckpt.flush()
+                        if pos % 25 == 0 or pos == len(pending_gen):
+                            logger.info("MedHallu generation progress (%s): %d/%d",
+                                        system_name, pos, len(pending_gen))
+
+        with open(ckpt_path, "a", encoding="utf-8") as ckpt:
+            for sample_index, question, knowledge, gt_answer, hallu_answer, difficulty in parsed_items:
                 if sample_index in done:
                     row = done[sample_index]
                 elif eval_mode == "system_answers":
-                    # Measure the RAG pipeline concisely so multi-section essay
-                    # boilerplate does not inflate unsupported-claim flags.
-                    try:
-                        if _uses_concise:
-                            import src.config as _cfg
-                            from src.core.llm_client import UnifiedLLMClient
-                            from src.core.prompt_builder import PromptBuilder
-
-                            contexts = system.retrieve(question) if _has_retrieve else None
-                            qa_msgs = PromptBuilder().build_concise_qa_prompt(question, contexts=contexts)
-                            sys_model = next(
-                                (
-                                    m for m in (
-                                        getattr(system, "model_name", None),
-                                        getattr(system, "model", None),
-                                        getattr(getattr(system, "llm", None), "model", None),
-                                    )
-                                    if isinstance(m, str) and m
-                                ),
-                                _cfg.LLM_MODEL,
-                            )
-                            generated = UnifiedLLMClient(
-                                model=sys_model,
-                                temperature=_cfg.LLM_TEMPERATURE,
-                                max_tokens=256,
-                            ).chat(qa_msgs)
-                        else:
-                            generated = system.retrieve_and_generate(question)
-                    except Exception as exc:
-                        logger.warning("System generation failed for MedHallu sample %d: %s",
-                                       sample_index, exc)
-                        generated = ""
+                    generated = generated_by_idx.get(sample_index, "")
                     if not isinstance(generated, str) or not generated.strip() \
                             or generated.strip().startswith("[Error"):
                         predictions = [None]

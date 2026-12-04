@@ -319,3 +319,62 @@ def test_pubmedqa_uses_balanced_yes_no_maybe_cot_exemplars_and_re_evaluates_stal
     assert fake_llm.chat.call_count == 1
     assert res["arms"]["closed_book"]["by_dataset"]["PubMedQA"]["mean"] == 1.0
     assert res["arms"]["closed_book"]["by_dataset"]["MedQA-USMLE"]["mean"] == 1.0
+
+
+def test_compare_generators_deduplicates_stale_peer_when_newer_run_present(tmp_path):
+    from src.evaluation.compare_generators import compare_generator_sources
+
+    old_dir = tmp_path / "stale_gen0"
+    new_dir = tmp_path / "fresh_results"
+    gen1_dir = tmp_path / "gen1"
+    for d in (old_dir, new_dir, gen1_dir):
+        d.mkdir()
+
+    def _make_bp(gen, cb, dense, hcad, ts, extra_arms=False):
+        arms = {
+            "closed_book": f"{gen} (Zero-Retrieval / Closed-Book)",
+            "dense": "Dense RAG (S-PubMedBERT, top-5)",
+            "hcad": "HCAD-RAG",
+        }
+        scores = {
+            arms["closed_book"]: {"overall_score": cb, "comprehensiveness": cb},
+            arms["dense"]: {"overall_score": dense, "comprehensiveness": dense},
+            "HCAD-RAG": {"overall_score": hcad, "comprehensiveness": hcad},
+        }
+        if extra_arms:
+            arms["graphrag"] = "GraphRAG (PrimeKG 2-hop + Dense, top-5)"
+            scores[arms["graphrag"]] = {"overall_score": dense + 2, "comprehensiveness": dense + 2}
+        return {
+            "timestamp": ts,
+            "run_manifest": {
+                "generator": {"model": gen, "label": arms["closed_book"]},
+                "arms": arms,
+                "judges": [{"name": "ollama:qwen3:14b-q4_K_M"}],
+            },
+            "scoring_based_assessment": scores,
+        }
+
+    (old_dir / "base_paper_benchmark_results.json").write_text(
+        json.dumps(_make_bp("llama3.1:8b-instruct-q4_K_M", 62.5, 72.6, 73.4, "2026-11-30T10:00:00")),
+        encoding="utf-8",
+    )
+    (new_dir / "base_paper_benchmark_results.json").write_text(
+        json.dumps(_make_bp("llama3.1:8b-instruct-q4_K_M", 62.1, 72.0, 77.0, "2026-12-03T10:00:00", extra_arms=True)),
+        encoding="utf-8",
+    )
+    (gen1_dir / "base_paper_benchmark_results.json").write_text(
+        json.dumps(_make_bp("gemma2:9b-instruct-q4_K_M", 68.4, 76.5, 78.5, "2026-12-01T10:00:00", extra_arms=True)),
+        encoding="utf-8",
+    )
+
+    rows = compare_generator_sources(
+        [old_dir, gen1_dir, new_dir],
+        output_dir=tmp_path / "tables",
+        figures_dir=tmp_path / "figs",
+    )
+    assert len(rows) == 2
+    llama_row = next(r for r in rows if "llama3.1" in r["generator"])
+    assert llama_row["source"] == "fresh_results"
+    assert llama_row["hcad"] == pytest.approx(77.0)
+    assert llama_row["delta_vs_dense"] == pytest.approx(5.0)
+    assert "_timestamp" not in llama_row

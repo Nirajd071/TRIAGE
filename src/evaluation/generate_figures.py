@@ -531,6 +531,9 @@ def generate_all(results_path: Optional[Path] = None, polarity_path: Optional[Pa
     if hallu_rows:
         write_table(hallu_rows, ["system", "mode", "n", "f1", "hallucination_rate", "accuracy"],
                     "table8_medhallu", tables_dir, "MedHallu evaluation")
+        hcmp = plots.plot_hallucination_comparison(hallucination_paths, figures_dir)
+        if hcmp:
+            manifest["figures"]["hallucination_comparison"] = str(hcmp)
 
     ext_root = Path(results_path).parent if results_path else RESULTS_DIR
     ext_rows: List[Dict[str, Any]] = []

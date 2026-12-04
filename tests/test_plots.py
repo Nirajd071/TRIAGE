@@ -178,3 +178,48 @@ def test_publication_1000_dpi_and_vector_pdf(tmp_path, monkeypatch):
     assert unit == 1
     assert abs(ppux * 0.0254 - 1000) < 1.0
     assert abs(ppuy * 0.0254 - 1000) < 1.0
+
+
+def test_hallucination_comparison_and_clean_detector_title(tmp_path, monkeypatch):
+    import json
+    from src.evaluation import plots
+
+    monkeypatch.setenv("HCAD_FIGURE_DPI", "200")
+    monkeypatch.setenv("HCAD_SAVE_PDF", "0")
+
+    det = tmp_path / "medhallu_det.json"
+    det.write_text(json.dumps({
+        "system": "detector_llama3.1-8b-instruct-q4_K_M",
+        "evaluation_mode": "detector",
+        "overall": {"f1": 0.71, "accuracy": 0.77},
+        "easy": {"n": 55, "f1": 0.74},
+        "medium": {"n": 69, "f1": 0.73},
+        "hard": {"n": 76, "f1": 0.68},
+    }), encoding="utf-8")
+    h1 = tmp_path / "medhallu_dense.json"
+    h1.write_text(json.dumps({
+        "system": "Dense RAG (S-PubMedBERT, top-5)",
+        "evaluation_mode": "system_answers",
+        "overall": {"hallucination_rate": 0.42},
+        "easy": {"hallucination_rate": 0.40},
+        "medium": {"hallucination_rate": 0.41},
+        "hard": {"hallucination_rate": 0.45},
+    }), encoding="utf-8")
+    h2 = tmp_path / "medhallu_hcad.json"
+    h2.write_text(json.dumps({
+        "system": "HCAD-RAG",
+        "evaluation_mode": "system_answers",
+        "overall": {"hallucination_rate": 0.18},
+        "easy": {"hallucination_rate": 0.15},
+        "medium": {"hallucination_rate": 0.19},
+        "hard": {"hallucination_rate": 0.21},
+    }), encoding="utf-8")
+
+    det_fig = plots.plot_hallucination_tiers(det, figures_dir=tmp_path)
+    assert det_fig is not None and det_fig.exists()
+    assert plots._format_hallucination_title("detector_llama3.1-8b-instruct-q4_K_M", "detector") == (
+        "MedHallu Hallucination Detector (llama3.1-8b-instruct-q4_K_M)"
+    )
+
+    cmp_fig = plots.plot_hallucination_comparison([det, h1, h2], figures_dir=tmp_path)
+    assert cmp_fig is not None and cmp_fig.name == "hallucination_comparison.png" and cmp_fig.exists()

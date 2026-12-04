@@ -296,10 +296,10 @@ def plot_dimension_scores(results: dict, figures_dir: Optional[Path] = None):
     ax.set_ylabel("Rubric Score (0–100, Judge Consensus)")
     lo_y = max(0.0, min(all_vals) - 14.0) if all_vals and min(all_vals) > 30 else 0.0
     ax.set_ylim(lo_y, 108.0)
-    ax.set_title("Rubric Dimension Scores Across Systems (Error Bars: Bootstrap 95% CI)", pad=28)
+    ax.set_title("Rubric Dimension Scores Across Systems (Error Bars: Bootstrap 95% CI)", pad=12)
     ax.legend(
-        fontsize=8.2, ncol=min(6, n), loc="lower center",
-        bbox_to_anchor=(0.5, 1.01), frameon=False,
+        fontsize=8.3, ncol=min(6, n), loc="upper center",
+        bbox_to_anchor=(0.5, -0.10), frameon=False,
     )
     return _save(fig, "dimension_scores.png", figures_dir)
 
@@ -366,7 +366,7 @@ def plot_win_rates(results: dict, figures_dir: Optional[Path] = None,
         return None
     with_criteria = [r for r in rows if r.get("criteria")]
     ncols = 1 + (1 if with_criteria else 0)
-    fig, axes = plt.subplots(1, ncols, figsize=(7.6 * ncols, 0.72 * len(rows) + 2.7),
+    fig, axes = plt.subplots(1, ncols, figsize=(7.8 * ncols, max(6.4, 0.75 * len(rows) + 2.8)),
                              squeeze=False)
     ax = axes[0][0]
     labels = [f"{_short(r['system_a'])} vs {_short(r['system_b'])} (n={r['n']})" for r in rows]
@@ -383,32 +383,32 @@ def plot_win_rates(results: dict, figures_dir: Optional[Path] = None,
     ax.set_xlim(0, 100)
     ax.invert_yaxis()
     ax.set_xlabel("Percentage of Questions (System A Perspective)")
-    ax.set_title("Overall Pairwise Outcome (Judge Consensus)")
+    ax.set_title("Overall Pairwise Outcomes (Judge Consensus)", pad=10)
     ax.legend(loc="lower right", fontsize=8.2, ncol=3)
 
     if with_criteria:
         ax2 = axes[0][1]
         crit_names = list(with_criteria[0]["criteria"].keys())
         n_rows = len(with_criteria)
-        height = 0.8 / n_rows
+        height = 0.80 / n_rows
+        for c in range(len(crit_names) - 1):
+            ax2.axhline(c + 0.5, color="#CBD5E1", linestyle="-", linewidth=0.6, zorder=1)
         for i, r in enumerate(with_criteria):
             ys = [c + (i - (n_rows - 1) / 2) * height for c in range(len(crit_names))]
             left = [0.0] * len(crit_names)
             for outcome in ("win", "tie", "loss"):
                 vals = [float(r["criteria"][c][f"{outcome}_pct"]) for c in crit_names]
-                ax2.barh(ys, vals, left=left, height=height * 0.92,
-                         color=OUTCOME_COLORS[outcome], edgecolor="white", linewidth=0.5,
+                ax2.barh(ys, vals, left=left, height=height * 0.90,
+                         color=OUTCOME_COLORS[outcome], edgecolor="white", linewidth=0.45,
                          alpha=1.0 if i == 0 else 0.78)
                 left = [a + b for a, b in zip(left, vals)]
-        ax2.axvline(50.0, color="#64748B", linestyle=":", linewidth=0.95, zorder=1)
+        ax2.axvline(50.0, color="#64748B", linestyle=":", linewidth=0.95, zorder=2)
         ax2.set_yticks(range(len(crit_names)))
-        ax2.set_yticklabels([c.capitalize() for c in crit_names], fontsize=8.5)
+        ax2.set_yticklabels([c.capitalize() for c in crit_names], fontsize=9.0, fontweight="bold")
         ax2.invert_yaxis()
         ax2.set_xlim(0, 100)
-        ax2.set_xlabel("Percentage of Questions (%)")
-        ax2.set_title("Per-Criterion Win / Tie / Loss\n("
-                      + "; ".join(f"{_short(r['system_a'])} vs {_short(r['system_b'])}"
-                                  for r in with_criteria) + ")", fontsize=8.5)
+        ax2.set_xlabel("Percentage of Questions (%) — Top to Bottom Matches Left Panel")
+        ax2.set_title(f"Per-Criterion Win / Tie / Loss ({len(with_criteria)} Comparisons)", pad=10)
     return _save(fig, "win_rates.png", figures_dir)
 
 
@@ -422,36 +422,80 @@ def plot_latency_performance(results: dict, figures_dir: Optional[Path] = None):
     lat = dict(results.get("retrieval_latency_seconds", {}))
     cb_label = next((s for s in systems if _is_closed_book_label(s)), BASELINE_LABEL)
     lat.setdefault(cb_label, 0.0)
-    fig, ax = plt.subplots(figsize=(8.6, 5.5))
-    ys_all: List[float] = []
+    fig, ax = plt.subplots(figsize=(9.6, 5.8))
+    points = []
     for sys_name in systems:
         if sys_name not in lat:
             continue
-        x = lat[sys_name] or 0.0
+        x = float(lat[sys_name] or 0.0)
         std = ((breakdown.get(sys_name) or {}).get("retrieval_seconds_per_question") or {}).get("std")
-        y = scores.get(sys_name, {}).get("overall_score", 0)
-        ys_all.append(float(y))
+        y = float(scores.get(sys_name, {}).get("overall_score", 0))
         style = _style(sys_name)
         is_hero = is_hcad_label(sys_name)
-        ax.errorbar(
+        is_ablation = "w/o " in sys_name
+        eb_alpha = 0.25 if is_ablation else 0.85
+        err_art = ax.errorbar(
             x, y, xerr=std if std else None, fmt=style["marker"],
-            ms=11.5 if is_hero else 9.5,
+            ms=11.5 if is_hero else 9.0,
             color=style["color"],
             markeredgecolor=TEXT_DARK if is_hero else "white",
-            markeredgewidth=1.0, elinewidth=1.1, capsize=3,
-            label=_short(sys_name), zorder=4 if is_hero else 3,
+            markeredgewidth=1.0,
+            elinewidth=0.9 if is_ablation else 1.15,
+            capsize=2.5 if is_ablation else 3.2,
+            label=_short(sys_name), zorder=5 if is_hero else (2 if is_ablation else 3),
         )
-        ax.annotate(
-            f"{x:.2f}s", (x, y), textcoords="offset points", xytext=(8, -3),
-            fontsize=7.8, fontweight="bold" if is_hero else "normal",
-            color=TEXT_DARK if is_hero else TEXT_MUTED,
-        )
-    if ys_all:
-        ax.set_ylim(max(0.0, min(ys_all) - 8.0), min(104.0, max(ys_all) + 8.0))
+        for line_coll in err_art[2]:
+            line_coll.set_alpha(eb_alpha)
+        for cap in err_art[1]:
+            cap.set_alpha(eb_alpha)
+        points.append((x, y, sys_name, is_hero, is_ablation))
+
+    if points:
+        ys_all = [p[1] for p in points]
+        ax.set_ylim(max(0.0, min(ys_all) - 6.0), min(104.0, max(ys_all) + 7.5))
+        # Stagger dense x/y clusters cleanly left/right and vertically so labels never overlap.
+        xs_span = max(0.25, max(p[0] for p in points) - min(p[0] for p in points))
+        ys_span = max(6.0, max(ys_all) - min(ys_all))
+        placed: List[Tuple[float, float]] = []
+        candidate_slots = [
+            (8, 2, "left", "center"),
+            (-9, 2, "right", "center"),
+            (-10, 10, "right", "bottom"),
+            (10, 10, "left", "bottom"),
+            (-10, -10, "right", "top"),
+            (10, -10, "left", "top"),
+            (-12, 16, "right", "bottom"),
+            (12, 16, "left", "bottom"),
+            (12, -16, "left", "top"),
+        ]
+        for x, y, sys_name, is_hero, is_ablation in sorted(points, key=lambda t: (-t[3], -t[1], t[0])):
+            other_markers = [(px, py) for px, py, nm, *_ in points if nm != sys_name]
+            best_slot = candidate_slots[0]
+            for slot in candidate_slots:
+                dx, dy, _, _ = slot
+                cand_x = x + (dx / 100.0) * xs_span
+                cand_y = y + (dy / 45.0) * ys_span
+                hits_marker = any(abs(cand_x - mx) < 0.08 * xs_span and abs(cand_y - my) < 0.06 * ys_span for mx, my in other_markers)
+                hits_label = any(abs(cand_x - lx) < 0.16 * xs_span and abs(cand_y - ly) < 0.08 * ys_span for lx, ly in placed)
+                if not hits_marker and not hits_label:
+                    best_slot = slot
+                    placed.append((cand_x, cand_y))
+                    break
+            else:
+                placed.append((x + (best_slot[0] / 100.0) * xs_span, y + (best_slot[1] / 45.0) * ys_span))
+            dx, dy, ha, va = best_slot
+            lbl_txt = f"{_short(sys_name)} ({x:.2f}s)" if (is_hero or is_ablation) else f"{x:.2f}s"
+            ax.annotate(
+                lbl_txt, (x, y), textcoords="offset points", xytext=(dx, dy),
+                ha=ha, va=va, fontsize=7.6,
+                fontweight="bold" if is_hero else "normal",
+                color=TEXT_DARK if is_hero else TEXT_MUTED,
+            )
+
     ax.set_xlabel("Retrieval-Only Latency per Question (s, Mean ± SD)")
     ax.set_ylabel("Overall Rubric Score (0–100)")
-    ax.set_title("Retrieval Latency vs. Answer Quality Trade-off")
-    ax.legend(fontsize=8.2, ncol=2 if len(systems) > 5 else 1, loc="best")
+    ax.set_title("Retrieval Latency vs. Answer Quality Trade-off", pad=10)
+    ax.legend(fontsize=8.2, ncol=4, loc="upper center", bbox_to_anchor=(0.5, -0.14), frameon=False)
     return _save(fig, "latency_performance.png", figures_dir)
 
 
@@ -470,18 +514,33 @@ def plot_latency_breakdown(results: dict, figures_dir: Optional[Path] = None):
         [s for s in breakdown if s not in order]
     ret = [(breakdown[s]["retrieval_seconds_per_question"] or {}).get("mean") or 0.0 for s in systems]
     gen = [(breakdown[s]["generation_seconds"] or {}).get("mean") or 0.0 for s in systems]
-    fig, ax = plt.subplots(figsize=(max(7.6, 1.25 * len(systems) + 3.0), 4.9))
+    totals = [r + g for r, g in zip(ret, gen)]
+    fig, ax = plt.subplots(figsize=(max(8.4, 1.3 * len(systems) + 3.0), 5.2))
     names = [_short(s) for s in systems]
-    b1 = ax.bar(names, ret, color="#0072B2", edgecolor="white", linewidth=0.6,
-                label="Retrieval (Embed + Search + Graph + GS + Gate)")
+    ax.bar(names, ret, color="#0072B2", edgecolor="white", linewidth=0.6,
+           label="Retrieval (Embed + Search + Graph + GS + Gate)")
     b2 = ax.bar(names, gen, bottom=ret, color="#E69F00", edgecolor="white", linewidth=0.6,
                 label="Generation (Prefill + Decode)")
-    ax.bar_label(b1, fmt="%.2f", label_type="center", fontsize=7.5, fontweight="bold", color="white")
-    ax.bar_label(b2, fmt="%.2f", label_type="center", fontsize=7.5, fontweight="bold", color=TEXT_DARK)
+    ax.bar_label(b2, fmt="%.1fs", label_type="center", fontsize=7.6, fontweight="bold", color=TEXT_DARK)
+    for idx, (r, tot, s) in enumerate(zip(ret, totals, systems)):
+        is_hero = is_hcad_label(s)
+        ax.annotate(
+            f"{tot:.1f}s\n({r:.2f}s ret)",
+            (idx, tot),
+            xytext=(0, 3),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=7.3,
+            fontweight="bold" if is_hero else "normal",
+            color=TEXT_DARK if is_hero else TEXT_MUTED,
+        )
+    if totals:
+        ax.set_ylim(0, max(1.0, max(totals)) * 1.18)
     ax.set_ylabel("Mean Seconds per Question (s)")
     ax.set_title("End-to-End Latency Decomposition: Retrieval vs. Generation")
-    ax.legend(fontsize=8.2)
-    plt.setp(ax.get_xticklabels(), rotation=22, ha="right")
+    ax.legend(fontsize=8.2, loc="upper right")
+    plt.setp(ax.get_xticklabels(), rotation=26, ha="right")
     return _save(fig, "latency_breakdown.png", figures_dir)
 
 
@@ -506,7 +565,7 @@ def plot_citation_grounding(results: dict, figures_dir: Optional[Path] = None):
         totals.append(c.get("total_citations", 0))
         mp = c.get("mean_precision")
         precisions.append(mp * 100.0 if mp is not None else 0.0)
-    fig, axes = plt.subplots(1, 3, figsize=(15.5, 4.8))
+    fig, axes = plt.subplots(1, 3, figsize=(16.5, 5.2))
     specs = [("Citation Coverage (% of Answers)", coverage, 100),
              ("Total Verified [Evidence i] Citations", totals, None),
              ("Mean Citation Precision (%)", precisions, 100)]
@@ -521,7 +580,7 @@ def plot_citation_grounding(results: dict, figures_dir: Optional[Path] = None):
                 bar.set_zorder(3)
         ax.bar_label(bars, fmt="%.1f" if ymax else "%.0f", fontsize=7.5, padding=2.5)
         ax.set_title(title, fontsize=10.2)
-        plt.setp(ax.get_xticklabels(), rotation=25, ha="right", fontsize=8.2)
+        plt.setp(ax.get_xticklabels(), rotation=32, ha="right", fontsize=8.0)
         if ymax:
             ax.set_ylim(0, ymax * 1.12)
         elif ys:
@@ -529,6 +588,15 @@ def plot_citation_grounding(results: dict, figures_dir: Optional[Path] = None):
     fig.suptitle("Citation & Evidence Grounding (Closed-Book Arm Cites Zero by Construction)",
                  y=1.02)
     return _save(fig, "citation_grounding.png", figures_dir)
+
+
+def _format_hallucination_title(sys_name: str, mode: str) -> str:
+    """Render readable chart title without raw slug prefixes like detector_..."""
+    clean = str(sys_name or "system")
+    if mode == "detector" and clean.startswith("detector_"):
+        model_slug = clean[len("detector_"):]
+        return f"MedHallu Hallucination Detector ({model_slug})"
+    return f"MedHallu ({mode}) — {clean}"
 
 
 def plot_hallucination_tiers(hallu_path: Path | None = None,
@@ -557,10 +625,50 @@ def plot_hallucination_tiers(hallu_path: Path | None = None,
     ax.bar_label(bars, fmt="%.3f", fontsize=8.8, fontweight="bold", padding=3)
     ax.set_ylim(0, 1.08)
     ax.set_ylabel(ylabel)
-    ax.set_title(f"MedHallu ({mode}) — {data.get('system', 'system')}")
+    ax.set_title(_format_hallucination_title(str(data.get("system", "system")), mode))
     from src.config import safe_artifact_slug
     return _save(fig, f"hallucination_tiers_{safe_artifact_slug(str(data.get('system', 'system')))}.png",
                  figures_dir)
+
+
+def plot_hallucination_comparison(hallu_paths: Sequence[Path],
+                                  figures_dir: Optional[Path] = None):
+    """Side-by-side MedHallu hallucination rate chart across system_answers arms."""
+    sys_runs = []
+    for hp in hallu_paths:
+        p = Path(hp)
+        if not p.exists():
+            continue
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if data.get("evaluation_mode") == "system_answers":
+            sys_runs.append(data)
+    if len(sys_runs) < 2:
+        return None
+    sys_runs.sort(key=lambda d: (is_hcad_label(str(d.get("system", ""))), str(d.get("system", ""))))
+    buckets = [("overall", "Overall"), ("easy", "Easy"), ("medium", "Medium"), ("hard", "Hard")]
+    fig, ax = plt.subplots(figsize=(max(7.6, 1.5 * len(sys_runs) + 4.5), 4.6))
+    n_sys = len(sys_runs)
+    width = 0.78 / n_sys
+    for idx, d in enumerate(sys_runs):
+        name = canonical_system_label(str(d.get("system", "system")))
+        xs = [b + (idx - (n_sys - 1) / 2) * width for b in range(len(buckets))]
+        ys = [float((d.get(k) or {}).get("hallucination_rate") or 0.0) * 100.0 for k, _ in buckets]
+        is_hero = is_hcad_label(name)
+        bars = ax.bar(
+            xs, ys, width=width * 0.92,
+            label=_short(name),
+            color=_style(name)["color"],
+            **bar_edge_kwargs(is_hero),
+        )
+        ax.bar_label(bars, fmt="%.1f%%", fontsize=7.6, fontweight="bold" if is_hero else "normal",
+                     color=TEXT_DARK if is_hero else TEXT_MUTED, padding=2.5)
+    ax.set_xticks(range(len(buckets)))
+    ax.set_xticklabels([lbl for _, lbl in buckets], fontsize=9.5, fontweight="bold")
+    ax.set_ylim(0, 108.0)
+    ax.set_ylabel("Hallucination Rate (%, Lower is Better)")
+    ax.set_title("MedHallu Faithfulness Comparison Across Systems")
+    ax.legend(fontsize=8.5, loc="upper right")
+    return _save(fig, "hallucination_comparison.png", figures_dir)
 
 
 def plot_all(results: dict, hallu_path: Path | None = None,

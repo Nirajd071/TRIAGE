@@ -177,6 +177,11 @@ def test_paper_parity_metrics():
     # Citation precision
     out = citation_precision("Claim A [Doc 1]. Claim B [Doc 9].", ["e1", "e2"])
     assert out == {"n_citations": 2, "n_valid": 1, "precision": 0.5}
+    out_rng = citation_precision(
+        "Supported [Evidence 2-4] and [Evidence 1 and 5]. Also Evidence 3.",
+        ["e1", "e2", "e3", "e4", "e5"],
+    )
+    assert out_rng == {"n_citations": 6, "n_valid": 6, "precision": 1.0}
 
 def test_fact_index_built_from_kg():
     """Paper-parity: n-ary facts mined from PrimeKG shared-tail contexts."""

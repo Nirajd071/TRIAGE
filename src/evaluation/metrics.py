@@ -47,21 +47,122 @@ def mcnemar_test(b_correct: list[bool], a_correct: list[bool]) -> dict:
     return {"n01": n01, "n10": n10, "p_value": round(p, 5),
             "significant_at_05": p < 0.05}
 
-def citation_precision(answer: str, evidence_texts: list[str]) -> dict:
+def _expand_citation_group(group: str) -> list[int]:
+    """Expand '1, 2', '2 and 5', or bounded ranges like '2-5' into integer indices."""
+    import re
+
+    out: list[int] = []
+    for part in re.split(r"\s*(?:,|(?i:and)|&)\s*", (group or "").strip()):
+        part = part.strip()
+        m_rng = re.fullmatch(r"(\d+)\s*[-–]\s*(\d+)", part)
+        if m_rng:
+            lo, hi = int(m_rng.group(1)), int(m_rng.group(2))
+            if lo <= hi and (hi - lo) <= 20:
+                out.extend(range(lo, hi + 1))
+            else:
+                out.extend([lo, hi])
+        elif part.isdigit():
+            out.append(int(part))
+    return out
+
+
+def _extract_citation_indices(answer: str) -> list[int]:
+    """Extract cited evidence indices across bracketed, ranged, grouped, and inline forms."""
+    import re
+
+    if not answer:
+        return []
+    indices: list[int] = []
+    bracket_pat = re.compile(
+        r"\[(?:Doc|Evidence|Context)\s*([0-9]+(?:\s*(?:,|(?i:and)|&|-|–)\s*[0-9]+)*)\]"
+    )
+    unbracketed_parts: list[str] = []
+    last = 0
+    for m in bracket_pat.finditer(answer):
+        unbracketed_parts.append(answer[last:m.start()])
+        indices.extend(_expand_citation_group(m.group(1)))
+        last = m.end()
+    unbracketed_parts.append(answer[last:])
+    rem = " ".join(unbracketed_parts)
+
+    bare_pat = re.compile(
+        r"(?:(?<=^)|(?<=[\s(\*]))(?:Doc|Evidence|Context)\s+"
+        r"([0-9]+(?:\s*(?:,|(?i:and)|&|-|–)\s*[0-9]+)*)(?=[\s.,;:)\]*]|$)"
+    )
+    for m in bare_pat.finditer(rem):
+        indices.extend(_expand_citation_group(m.group(1)))
+    return indices
+
+
+def citation_precision(answer: str, evidence_texts: list[str] | int) -> dict:
     """Citation precision: cited tags that point at real retrieved items.
 
     Directly measures the paper's stated goal (hallucination mitigation):
     what fraction of [Doc i]/[Evidence i] citations in the answer resolve to
-    retrieved evidence items?
+    retrieved evidence items? Supports single tags, comma/conjunction lists,
+    ranges (e.g. [Evidence 2-5]), and explicit inline citations (Evidence 1).
     """
-    import re
-    tags = re.findall(r"\[(?:Doc|Evidence|Context)\s*(\d+)\]", answer or "")
+    n_evidence = evidence_texts if isinstance(evidence_texts, int) else len(evidence_texts)
+    tags = _extract_citation_indices(answer or "")
     if not tags:
         return {"n_citations": 0, "n_valid": 0, "precision": None}
-    valid = sum(1 for t in tags if 1 <= int(t) <= len(evidence_texts))
+    valid = sum(1 for t in tags if 1 <= t <= n_evidence)
     n = len(tags)
     return {"n_citations": n, "n_valid": valid,
             "precision": round(valid / n, 4) if n else None}
+
+
+def recompute_citation_summary_from_checkpoint(
+    checkpoint_path,
+    labels: list[str],
+    baseline_label: Optional[str] = None,
+) -> Optional[dict]:
+    """Recompute per-system citation coverage and precision from a JSONL checkpoint."""
+    import json
+    from pathlib import Path
+
+    ckpt = Path(checkpoint_path)
+    if not ckpt.exists():
+        return None
+    rows = []
+    for line in ckpt.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(rec, dict) and isinstance(rec.get("answers"), dict):
+            rows.append(rec)
+    if not rows:
+        return None
+
+    summary: dict[str, dict] = {}
+    for label in labels:
+        per_q = []
+        for rec in rows:
+            ans = (rec.get("answers") or {}).get(label)
+            ev_meta = (rec.get("evidence") or {}).get(label)
+            if ans is None or not isinstance(ev_meta, dict):
+                continue
+            per_q.append(citation_precision(str(ans), int(ev_meta.get("n_items", 0))))
+        if not per_q:
+            if baseline_label and label == baseline_label:
+                summary[label] = {
+                    "n_answers_with_citations": 0,
+                    "n_answers": len(rows),
+                    "total_citations": 0,
+                    "mean_precision": None,
+                }
+            continue
+        precs = [r["precision"] for r in per_q if r.get("precision") is not None]
+        summary[label] = {
+            "n_answers_with_citations": len(precs),
+            "n_answers": len(per_q),
+            "total_citations": sum(int(r.get("n_citations", 0)) for r in per_q),
+            "mean_precision": round(sum(precs) / len(precs), 4) if precs else None,
+        }
+    return summary or None
 
 
 def cohens_kappa(rater1: list[str], rater2: list[str], categories: Optional[list[str]] = None) -> float:

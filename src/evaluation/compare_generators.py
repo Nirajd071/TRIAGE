@@ -325,13 +325,13 @@ def plot_multi_generator_overall(
     ax2.bar_label(b_dn, fmt="%+.1f", fontsize=7.2 if has_graph else 7.8, padding=2.5)
     if delta_vals:
         d_lo = min(0.0, min(delta_vals) - 2.0)
-        d_hi = max(delta_vals) + 2.5
+        d_hi = max(delta_vals) + max(3.5, 0.24 * abs(max(delta_vals)))
         ax2.set_ylim(d_lo, d_hi)
     ax2.set_xticks(xs_g)
     ax2.set_xticklabels(gen_labels, fontsize=9.2, fontweight="bold")
     ax2.set_ylabel("Rubric Score Gain (Points)")
     ax2.set_title("HCAD-RAG Advantage Over Baselines")
-    ax2.legend(fontsize=8.0, loc="upper left")
+    ax2.legend(fontsize=8.0, loc="upper right")
 
     return plots._save(fig, "multi_generator_overall.png", figures_dir)
 

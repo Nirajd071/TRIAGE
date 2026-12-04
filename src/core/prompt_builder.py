@@ -149,6 +149,16 @@ COT_SYSTEM_PROMPT = (
 
 PUBMEDQA_COT_EXEMPLARS = [
     {
+        "question": "Does routine vitamin D supplementation alone reliably prevent bone fractures in community-dwelling healthy adults without vitamin D deficiency?",
+        "options": {
+            "A": "yes",
+            "B": "no",
+            "C": "maybe",
+        },
+        "reasoning": "Clinical trial evidence in non-deficient community-dwelling adults is genuinely conditional on baseline serum levels, dosing regimen, and calcium co-administration rather than showing uniform effect. Therefore, the correct answer is C.",
+        "answer_letter": "C",
+    },
+    {
         "question": "Does daily low-dose aspirin reduce the risk of recurrent atherosclerotic cardiovascular events in patients with established coronary artery disease?",
         "options": {
             "A": "yes",
@@ -168,21 +178,12 @@ PUBMEDQA_COT_EXEMPLARS = [
         "reasoning": "Large-scale population cohort studies and systematic reviews consistently find no association between MMR vaccination and autism spectrum disorder, refuting a causal link. Therefore, the correct answer is B.",
         "answer_letter": "B",
     },
-    {
-        "question": "Does routine vitamin D supplementation alone reliably prevent bone fractures in community-dwelling healthy adults without vitamin D deficiency?",
-        "options": {
-            "A": "yes",
-            "B": "no",
-            "C": "maybe",
-        },
-        "reasoning": "Clinical trial evidence in non-deficient community-dwelling adults is mixed and conditional, varying with baseline status, dosing, and calcium co-administration rather than showing uniform benefit. Therefore, the correct answer is C.",
-        "answer_letter": "C",
-    },
 ]
 
 PUBMEDQA_COT_SYSTEM_PROMPT = (
     "You are an expert biomedical researcher evaluating empirical study questions (A: yes, B: no, C: maybe). "
-    "Select A (yes) only when evidence consistently supports the relationship or effect, B (no) when evidence consistently refutes it or shows no meaningful benefit, and C (maybe) when findings are mixed, conditional, or inconclusive. "
+    "Choose A (yes) when biological or clinical evidence supports the relationship/effect, B (no) when evidence refutes it or shows no benefit, "
+    "and reserve C (maybe) strictly for genuinely conditional, borderline, or conflicting biomedical consensus—never pick C merely because retrieved passages lack details about the exact paper. "
     "Think step-by-step in 1-3 concise sentences and state your final answer as: Therefore, the correct answer is [LETTER]."
 )
 
@@ -289,6 +290,19 @@ class PromptBuilder:
                 "Provide a concise 2-3 sentence answer grounded strictly in the retrieved evidence "
                 "(or state briefly what cannot be confirmed if evidence is insufficient)."
             )
+        elif contexts is not None:
+            system = (
+                "You are a precise biomedical question-answering assistant. "
+                "When no retrieved evidence passed relevance filtering, do NOT speculate or fabricate "
+                "study-specific outcomes from memory. Clearly state that the retrieved biomedical knowledge base "
+                "does not contain sufficient evidence to verify the specific study finding, mentioning only "
+                "uncontroversial established definitions if needed in 1-2 concise sentences."
+            )
+            user_content = (
+                f"Question:\n{question}\n\n"
+                "No retrieved evidence met the verification threshold. "
+                "Respond concisely in 1-2 sentences without fabricating unverified study outcomes."
+            )
         else:
             system = (
                 "You are a precise biomedical question-answering assistant. "
@@ -344,7 +358,7 @@ class PromptBuilder:
 
         if few_shot:
             tail_instr = (
-                "Briefly evaluate the evidence in 1-3 sentences (choosing C if findings are mixed or inconclusive) and conclude with: "
+                "Briefly evaluate the evidence in 1-3 sentences and conclude with: "
                 f"Therefore, the correct answer is {letter_choice}."
                 if is_ynm
                 else "Briefly reason through the clinical facts in 1-3 sentences and conclude with: "
@@ -356,8 +370,8 @@ class PromptBuilder:
         if contexts:
             context_block = self.format_contexts_block(contexts)
             guidance = (
-                "Based on the provided context and biomedical evidence, choose A (yes) if consistently supported, "
-                "B (no) if consistently refuted or ineffective, or C (maybe) if evidence is mixed, conditional, or inconclusive. "
+                "Evaluate the research question using both the provided context and your biomedical knowledge. "
+                "Select A (yes) or B (no) whenever biomedical reasoning favors one direction; choose C (maybe) only if established clinical findings themselves are genuinely conditional or conflicting—not merely because the context omits the exact paper. "
                 if is_ynm
                 else "Based on the provided context and your clinical knowledge, "
                 "select the single best answer. If the context does not directly answer the question, "
@@ -372,8 +386,8 @@ class PromptBuilder:
             )
         else:
             guidance = (
-                "Evaluate whether established biomedical evidence supports A (yes), refutes B (no), "
-                "or indicates mixed/conditional/inconclusive results C (maybe). "
+                "Using established biomedical knowledge, select A (yes) or B (no) if evidence favors one direction, "
+                "or C (maybe) only when clinical findings are genuinely conditional or conflicting. "
                 if is_ynm
                 else "Select the single best answer. "
             )

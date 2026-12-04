@@ -327,7 +327,7 @@ def _mirage_prompt_style(dataset_name: str, options: Optional[Dict[str, Any]] = 
     from src.core.prompt_builder import PromptBuilder
 
     if dataset_name == "PubMedQA" or PromptBuilder.is_yes_no_maybe_options(options):
-        return "mcq_cot_yesno_v1"
+        return "mcq_cot_yesno_v2"
     return "mcq_cot"
 
 
@@ -395,6 +395,7 @@ def run_mirage_benchmark(
     ckpt = checkpoint_path or (RESULTS_DIR / "mirage_checkpoint.jsonl")
     ckpt.parent.mkdir(parents=True, exist_ok=True)
     completed: Dict[str, Dict[str, Any]] = {}
+    stale_count = 0
     if ckpt.exists():
         for line in ckpt.read_text(encoding="utf-8").splitlines():
             if not line.strip():
@@ -402,6 +403,7 @@ def run_mirage_benchmark(
             try:
                 rec = json.loads(line)
             except json.JSONDecodeError:
+                stale_count += 1
                 continue
             expected_style = _mirage_prompt_style(
                 rec.get("dataset", ""),
@@ -413,6 +415,13 @@ def run_mirage_benchmark(
                     and rec.get("hcad_config_id", cfg_id) == cfg_id
                     and rec.get("prompt_style") == expected_style):
                 completed[rec["id"]] = rec
+            else:
+                stale_count += 1
+    if stale_count > 0:
+        ckpt.write_text(
+            "".join(json.dumps(r) + "\n" for r in completed.values()),
+            encoding="utf-8",
+        )
 
     with open(ckpt, "a", encoding="utf-8") as cf:
         for idx, sample in enumerate(samples, 1):

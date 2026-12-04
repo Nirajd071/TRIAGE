@@ -448,7 +448,32 @@ def generate_all(results_path: Optional[Path] = None, polarity_path: Optional[Pa
 
     results = None
     if results_path and Path(results_path).exists():
-        results = plots.load_results(Path(results_path))
+        rp = Path(results_path)
+        results = plots.load_results(rp)
+        # Recompute citation coverage/precision cleanly from the saved checkpoint when present
+        # so citation format fixes apply immediately without GPU re-execution.
+        ckpt_candidate = rp.parent / "base_paper_checkpoint.jsonl"
+        if ckpt_candidate.exists() and (results.get("scoring_based_assessment") or {}):
+            from src.config import BASELINE_LABEL
+            from src.evaluation.metrics import recompute_citation_summary_from_checkpoint
+
+            labels_present = list((results.get("scoring_based_assessment") or {}).keys())
+            refreshed_cit = recompute_citation_summary_from_checkpoint(
+                ckpt_candidate, labels_present, baseline_label=BASELINE_LABEL
+            )
+            if refreshed_cit and all(
+                v.get("n_answers") == results.get("num_samples")
+                for k, v in refreshed_cit.items()
+                if k != BASELINE_LABEL
+            ):
+                results["citation_precision"] = refreshed_cit
+                try:
+                    raw_disk = json.loads(rp.read_text(encoding="utf-8"))
+                    if raw_disk.get("citation_precision") != refreshed_cit:
+                        raw_disk["citation_precision"] = refreshed_cit
+                        rp.write_text(json.dumps(raw_disk, indent=2), encoding="utf-8")
+                except Exception:
+                    pass
         s_rows = score_rows(results)
         w_rows = win_rows(results)
         manifest["tables"]["table3_scores"] = str(write_table(

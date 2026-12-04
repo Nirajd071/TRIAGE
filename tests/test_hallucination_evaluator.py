@@ -179,5 +179,63 @@ class TestHallucinationEvaluator(unittest.TestCase):
         self.assertEqual(result["classifier_model"], JUDGE_OLLAMA_MODEL)
         self.assertEqual(ollama.chat.call_args.kwargs["model"], JUDGE_OLLAMA_MODEL)
 
+    def test_system_answers_uses_concise_qa_for_retrievers_and_closed_book(self):
+        evaluator = HallucinationEvaluator()
+        evaluator._data = [
+            {"Question": "Does aspirin reduce mortality?", "Knowledge": ["Aspirin reduces mortality."],
+             "Ground Truth": "Yes.", "Hallucinated Answer": "No.", "Difficulty Level": "easy"}
+        ]
+        ollama = types.ModuleType("ollama")
+        ollama.chat = MagicMock(return_value={"message": {"content": "FAITHFUL"}})
+
+        class _RetrieverSystem:
+            model_name = "llama3.1:8b-instruct-q4_K_M"
+            def retrieve(self, q):
+                return [{"document": "Aspirin reduces mortality.", "score": 0.9}]
+            def retrieve_and_generate(self, q):
+                raise AssertionError("concise QA path should bypass 4-section clinical essay generation")
+
+        fake_client = MagicMock()
+        fake_client.chat.return_value = "Aspirin reduces mortality in acute coronary settings."
+
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(
+            sys.modules, {"ollama": ollama}
+        ), patch(
+            "src.core.llm_client.UnifiedLLMClient", return_value=fake_client
+        ) as mock_client_cls, patch(
+            "src.evaluation.hallucination_evaluator.TABLES_DIR", Path(temp_dir)
+        ), patch(
+            "src.evaluation.hallucination_evaluator.HALLU_DIR", Path(temp_dir) / "h"
+        ), patch("src.wandb_tracking.WANDB_MODE", "disabled"):
+            result = evaluator.evaluate(_RetrieverSystem(), num_samples=None, system_name="HCAD-RAG")
+
+        self.assertEqual(result["overall"]["hallucination_rate"], 0.0)
+        self.assertEqual(mock_client_cls.call_args.kwargs["max_tokens"], 256)
+        sent_messages = fake_client.chat.call_args[0][0]
+        self.assertNotIn("Executive Clinical Summary", sent_messages[-1]["content"])
+        self.assertIn("concise 2-3 sentence", sent_messages[-1]["content"])
+
+        # Closed-book wrapper with closed_book_concise=True also uses concise prompt cleanly.
+        fake_client.chat.reset_mock()
+        closed = SimpleNamespace(
+            model="llama3.1:8b-instruct-q4_K_M",
+            closed_book_concise=True,
+            retrieve_and_generate=MagicMock(side_effect=AssertionError("should use concise QA")),
+        )
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(
+            sys.modules, {"ollama": ollama}
+        ), patch(
+            "src.core.llm_client.UnifiedLLMClient", return_value=fake_client
+        ), patch(
+            "src.evaluation.hallucination_evaluator.TABLES_DIR", Path(temp_dir)
+        ), patch(
+            "src.evaluation.hallucination_evaluator.HALLU_DIR", Path(temp_dir) / "h2"
+        ), patch("src.wandb_tracking.WANDB_MODE", "disabled"):
+            evaluator.evaluate(closed, num_samples=None, system_name="Closed-Book")
+
+        cb_messages = fake_client.chat.call_args[0][0]
+        self.assertNotIn("Executive Clinical Summary", cb_messages[-1]["content"])
+        self.assertIn("concise 2-3 sentence", cb_messages[-1]["content"])
+
 if __name__ == "__main__":
     unittest.main()

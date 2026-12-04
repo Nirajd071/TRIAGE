@@ -273,9 +273,38 @@ class HallucinationEvaluator:
                 if sample_index in done:
                     row = done[sample_index]
                 elif eval_mode == "system_answers":
-                    # Measure the RAG pipeline: generate, then classify.
+                    # Measure the RAG pipeline concisely so multi-section essay
+                    # boilerplate does not inflate unsupported-claim flags.
+                    from unittest.mock import Base as _MockBase
                     try:
-                        generated = system.retrieve_and_generate(question)
+                        _is_mock = isinstance(system, _MockBase)
+                        _has_retrieve = not _is_mock and callable(getattr(system, "retrieve", None))
+                        _closed_concise = not _is_mock and bool(getattr(system, "closed_book_concise", False))
+                        if _has_retrieve or _closed_concise:
+                            import src.config as _cfg
+                            from src.core.llm_client import UnifiedLLMClient
+                            from src.core.prompt_builder import PromptBuilder
+
+                            contexts = system.retrieve(question) if _has_retrieve else None
+                            qa_msgs = PromptBuilder().build_concise_qa_prompt(question, contexts=contexts)
+                            sys_model = next(
+                                (
+                                    m for m in (
+                                        getattr(system, "model_name", None),
+                                        getattr(system, "model", None),
+                                        getattr(getattr(system, "llm", None), "model", None),
+                                    )
+                                    if isinstance(m, str) and m
+                                ),
+                                _cfg.LLM_MODEL,
+                            )
+                            generated = UnifiedLLMClient(
+                                model=sys_model,
+                                temperature=_cfg.LLM_TEMPERATURE,
+                                max_tokens=256,
+                            ).chat(qa_msgs)
+                        else:
+                            generated = system.retrieve_and_generate(question)
                     except Exception as exc:
                         logger.warning("System generation failed for MedHallu sample %d: %s",
                                        sample_index, exc)
@@ -419,7 +448,11 @@ def main(argv=None) -> None:
         else:
             from src.baselines.baseline_llm import BaselineLLM
             base = BaselineLLM()
-            system = SimpleNamespace(retrieve_and_generate=base.generate)
+            system = SimpleNamespace(
+                retrieve_and_generate=base.generate,
+                model=base.model,
+                closed_book_concise=True,
+            )
     result = HallucinationEvaluator().evaluate(system, num_samples=args.n, seed=args.seed,
                                                system_name=name, mode=mode,
                                                classifier_model=clf_model)

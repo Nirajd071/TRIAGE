@@ -224,3 +224,98 @@ def test_frozen_question_sets_are_valid_disjoint_and_wired_in_notebook():
     nb = json.loads((root / "deploy" / "kaggle_triage.ipynb").read_text(encoding="utf-8"))
     env_cell = "".join(nb["cells"][6]["source"])
     assert "src/evaluation/frozen_questions/paper_questions_*.json" in env_cell
+
+
+def test_pubmedqa_uses_balanced_yes_no_maybe_cot_exemplars_and_re_evaluates_stale_checkpoint(tmp_path):
+    from src.core.prompt_builder import PromptBuilder
+    from src.evaluation.external_benchmarks import run_mirage_benchmark
+    from src.evaluation.run_base_paper_benchmark import BenchmarkArm, _hcad_config_id
+    from src.config import LLM_MODEL
+
+    pb = PromptBuilder()
+    pqa_msgs = pb.build_mcq_prompt(
+        "Does intervention X improve survival?",
+        {"A": "yes", "B": "no", "C": "maybe"},
+        contexts=[{"document": "Study results are mixed.", "score": 0.8}],
+        few_shot=True,
+    )
+    assert "yes/no/maybe" in pqa_msgs[0]["content"] or "A: yes, B: no, C: maybe" in pqa_msgs[0]["content"]
+    joined_exemplars = "\n".join(m["content"] for m in pqa_msgs[1:-1])
+    assert "45-year-old man" not in joined_exemplars
+    assert "Therefore, the correct answer is A." in joined_exemplars
+    assert "Therefore, the correct answer is B." in joined_exemplars
+    assert "Therefore, the correct answer is C." in joined_exemplars
+
+    medqa_msgs = pb.build_mcq_prompt(
+        "A patient has fever.",
+        {"A": "Sepsis", "B": "Gout", "C": "Asthma", "D": "Migraine"},
+        few_shot=True,
+    )
+    assert "USMLE clinical questions" in medqa_msgs[0]["content"]
+    assert "45-year-old man" in medqa_msgs[1]["content"]
+
+    # Stale pre-fix MedQA checkpoint stays cached; stale PubMedQA checkpoint is upgraded cleanly.
+    samples = [
+        {
+            "id": "medqa_1",
+            "dataset": "MedQA-USMLE",
+            "question": "Q1",
+            "retrieval_query": "Q1",
+            "options": {"A": "X", "B": "Y", "C": "Z", "D": "W"},
+            "gold_letter": "A",
+        },
+        {
+            "id": "pubmedqa_1",
+            "dataset": "PubMedQA",
+            "question": "Q2",
+            "retrieval_query": "Q2",
+            "options": {"A": "yes", "B": "no", "C": "maybe"},
+            "gold_letter": "C",
+        },
+    ]
+    ckpt = tmp_path / "mirage_ckpt.jsonl"
+    cfg_id = _hcad_config_id()
+    stale_rows = [
+        {
+            "id": "medqa_1",
+            "dataset": "MedQA-USMLE",
+            "gold_letter": "A",
+            "arms": ["closed_book"],
+            "model": LLM_MODEL,
+            "n_per_dataset": 1,
+            "hcad_config_id": cfg_id,
+            "prompt_style": "mcq_cot",
+            "results": {"closed_book": {"pred": "A", "correct": 1, "abstained": 0, "retrieval_abstained": 0}},
+        },
+        {
+            "id": "pubmedqa_1",
+            "dataset": "PubMedQA",
+            "gold_letter": "C",
+            "arms": ["closed_book"],
+            "model": LLM_MODEL,
+            "n_per_dataset": 1,
+            "hcad_config_id": cfg_id,
+            "prompt_style": "mcq_cot",
+            "results": {"closed_book": {"pred": "A", "correct": 0, "abstained": 0, "retrieval_abstained": 0}},
+        },
+    ]
+    ckpt.write_text("\n".join(json.dumps(r) for r in stale_rows) + "\n", encoding="utf-8")
+
+    arm = BenchmarkArm(arm_id="closed_book", label="Closed-Book", retrieve=None, build_messages=lambda q, c: [])
+    fake_llm = MagicMock()
+    fake_llm.chat.return_value = "Evidence is mixed. Therefore, the correct answer is C."
+
+    with patch("src.evaluation.external_benchmarks._load_mirage_samples", return_value=samples), \
+         patch("src.evaluation.run_base_paper_benchmark.build_arms", return_value={"closed_book": arm}):
+        res = run_mirage_benchmark(
+            n_per_dataset=1,
+            arms=("closed_book",),
+            llm_client=fake_llm,
+            output_path=tmp_path / "mirage.json",
+            checkpoint_path=ckpt,
+        )
+
+    # Only pubmedqa_1 should have called fake_llm; medqa_1 stayed cached.
+    assert fake_llm.chat.call_count == 1
+    assert res["arms"]["closed_book"]["by_dataset"]["PubMedQA"]["mean"] == 1.0
+    assert res["arms"]["closed_book"]["by_dataset"]["MedQA-USMLE"]["mean"] == 1.0

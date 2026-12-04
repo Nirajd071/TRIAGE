@@ -147,6 +147,45 @@ COT_SYSTEM_PROMPT = (
     "Think step-by-step and state your final answer as: Therefore, the correct answer is [LETTER]."
 )
 
+PUBMEDQA_COT_EXEMPLARS = [
+    {
+        "question": "Does daily low-dose aspirin reduce the risk of recurrent atherosclerotic cardiovascular events in patients with established coronary artery disease?",
+        "options": {
+            "A": "yes",
+            "B": "no",
+            "C": "maybe",
+        },
+        "reasoning": "Randomized trials and meta-analyses consistently show that secondary-prevention low-dose aspirin lowers recurrent myocardial infarction and major vascular events in established coronary artery disease. Therefore, the correct answer is A.",
+        "answer_letter": "A",
+    },
+    {
+        "question": "Does childhood measles-mumps-rubella (MMR) vaccination increase the risk of developing autism spectrum disorder?",
+        "options": {
+            "A": "yes",
+            "B": "no",
+            "C": "maybe",
+        },
+        "reasoning": "Large-scale population cohort studies and systematic reviews consistently find no association between MMR vaccination and autism spectrum disorder, refuting a causal link. Therefore, the correct answer is B.",
+        "answer_letter": "B",
+    },
+    {
+        "question": "Does routine vitamin D supplementation alone reliably prevent bone fractures in community-dwelling healthy adults without vitamin D deficiency?",
+        "options": {
+            "A": "yes",
+            "B": "no",
+            "C": "maybe",
+        },
+        "reasoning": "Clinical trial evidence in non-deficient community-dwelling adults is mixed and conditional, varying with baseline status, dosing, and calcium co-administration rather than showing uniform benefit. Therefore, the correct answer is C.",
+        "answer_letter": "C",
+    },
+]
+
+PUBMEDQA_COT_SYSTEM_PROMPT = (
+    "You are an expert biomedical researcher evaluating empirical study questions (A: yes, B: no, C: maybe). "
+    "Select A (yes) only when evidence consistently supports the relationship or effect, B (no) when evidence consistently refutes it or shows no meaningful benefit, and C (maybe) when findings are mixed, conditional, or inconclusive. "
+    "Think step-by-step in 1-3 concise sentences and state your final answer as: Therefore, the correct answer is [LETTER]."
+)
+
 class PromptBuilder:
     """Builds LLM prompts from retrieved contexts."""
 
@@ -211,6 +250,65 @@ class PromptBuilder:
             {"role": "user", "content": user_content},
         ]
 
+    @staticmethod
+    def is_yes_no_maybe_options(options: Optional[Dict[str, Any]]) -> bool:
+        """Return True when ``options`` matches the 3-way yes/no/maybe format."""
+        if not options or len(options) != 3:
+            return False
+        normalized = {
+            str(k).strip().upper(): str(v).strip().lower()
+            for k, v in options.items()
+        }
+        return normalized == {"A": "yes", "B": "no", "C": "maybe"}
+
+    def build_concise_qa_prompt(
+        self,
+        question: str,
+        contexts: Optional[list[dict]] = None,
+    ) -> list[dict]:
+        """Build a concise, strictly evidence-grounded factual QA prompt.
+
+        Used for factual faithfulness benchmarks (such as MedHallu system mode)
+        where multi-section clinical guidelines introduce ungrounded claims
+        outside short study-abstract ground truths.
+        """
+        if contexts:
+            context_block = self.format_contexts_block(contexts)
+            system = (
+                "You are a precise biomedical question-answering assistant. "
+                "Answer ONLY the specific question asked in 2-3 concise factual sentences "
+                "using only claims directly supported by the retrieved evidence. "
+                "Do not add clinical management guidelines, dosing, background sections, "
+                "or speculative details not grounded in the evidence. "
+                "If the retrieved evidence does not establish the answer, briefly state what "
+                "cannot be confirmed from the available evidence."
+            )
+            user_content = (
+                f"Retrieved Evidence:\n{context_block}\n\n"
+                f"Question:\n{question}\n\n"
+                "Provide a concise 2-3 sentence answer grounded strictly in the retrieved evidence "
+                "(or state briefly what cannot be confirmed if evidence is insufficient)."
+            )
+        else:
+            system = (
+                "You are a precise biomedical question-answering assistant. "
+                "Answer ONLY the specific question asked in 2-3 concise factual sentences "
+                "stating only well-established facts. Do not add background essays, "
+                "clinical management, dosing, or speculative details. "
+                "If a specific study outcome cannot be confirmed without the source abstract, "
+                "state that clearly rather than guessing."
+            )
+            user_content = (
+                f"Question:\n{question}\n\n"
+                "Provide a concise 2-3 sentence factual answer, noting clearly if specific "
+                "study details cannot be confirmed without the source abstract."
+            )
+
+        return [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user_content},
+        ]
+
     def build_mcq_prompt(
         self,
         question: str,
@@ -219,13 +317,13 @@ class PromptBuilder:
         few_shot: bool = False,
         n_exemplars: int = FEW_SHOT_COUNT,  # wire the config constant
     ) -> list[dict]:
-        """Build a multiple-choice question prompt for MedQA evaluation.
+        """Build a multiple-choice question prompt for MedQA/PubMedQA evaluation.
 
         Args:
-            question: Clinical vignette / question stem.
+            question: Clinical vignette or research question stem.
             options: Dict of answer options, e.g. {"A": "...", "B": "...", ...}
             contexts: Optional retrieved contexts (None for baseline LLM).
-            few_shot: If True, prepend balanced CoT exemplars.
+            few_shot: If True, prepend balanced CoT exemplars matching format.
             n_exemplars: Number of exemplars to include (max 4).
 
         Returns:
@@ -234,6 +332,7 @@ class PromptBuilder:
         options_text = "\n".join(
             f"  {letter}: {text}" for letter, text in sorted(options.items())
         )
+        is_ynm = self.is_yes_no_maybe_options(options)
 
         letters = sorted(str(k).strip().upper() for k in options.keys())
         if len(letters) > 1:
@@ -243,36 +342,53 @@ class PromptBuilder:
         else:
             letter_choice = "A, B, C, or D"
 
-        tail_instr = (
-            "Briefly reason through the clinical facts in 1-3 sentences and conclude with: "
-            f"Therefore, the correct answer is {letter_choice}."
-            if few_shot
-            else f"Reply with ONLY the letter of the correct answer ({letter_choice})."
-        )
+        if few_shot:
+            tail_instr = (
+                "Briefly evaluate the evidence in 1-3 sentences (choosing C if findings are mixed or inconclusive) and conclude with: "
+                f"Therefore, the correct answer is {letter_choice}."
+                if is_ynm
+                else "Briefly reason through the clinical facts in 1-3 sentences and conclude with: "
+                f"Therefore, the correct answer is {letter_choice}."
+            )
+        else:
+            tail_instr = f"Reply with ONLY the letter of the correct answer ({letter_choice})."
 
         if contexts:
             context_block = self.format_contexts_block(contexts)
+            guidance = (
+                "Based on the provided context and biomedical evidence, choose A (yes) if consistently supported, "
+                "B (no) if consistently refuted or ineffective, or C (maybe) if evidence is mixed, conditional, or inconclusive. "
+                if is_ynm
+                else "Based on the provided context and your clinical knowledge, "
+                "select the single best answer. If the context does not directly answer the question, "
+                "rely on your medical expertise. "
+            )
             user_content = (
                 f"Relevant Context:\n{context_block}\n\n"
                 f"Question:\n{question}\n\n"
                 f"Options:\n{options_text}\n\n"
-                "Based on the provided context and your clinical knowledge, "
-                "select the single best answer. If the context does not directly answer the question, "
-                "rely on your medical expertise. "
+                f"{guidance}"
                 f"{tail_instr}"
             )
         else:
+            guidance = (
+                "Evaluate whether established biomedical evidence supports A (yes), refutes B (no), "
+                "or indicates mixed/conditional/inconclusive results C (maybe). "
+                if is_ynm
+                else "Select the single best answer. "
+            )
             user_content = (
                 f"Question:\n{question}\n\n"
                 f"Options:\n{options_text}\n\n"
-                "Select the single best answer. "
+                f"{guidance}"
                 f"{tail_instr}"
             )
 
         if few_shot:
-            system = COT_SYSTEM_PROMPT
+            system = PUBMEDQA_COT_SYSTEM_PROMPT if is_ynm else COT_SYSTEM_PROMPT
+            exemplars = PUBMEDQA_COT_EXEMPLARS if is_ynm else COT_EXEMPLARS
             messages = [{"role": "system", "content": system}]
-            for ex in COT_EXEMPLARS[:n_exemplars]:
+            for ex in exemplars[:n_exemplars]:
                 opts_text = "\n".join(
                     f"  {k}: {v}" for k, v in sorted(ex["options"].items())
                 )
@@ -283,7 +399,10 @@ class PromptBuilder:
             return messages
 
         system = (
-            "You are a medical expert answering clinical multiple choice questions. "
+            "You are an expert biomedical researcher answering yes/no/maybe study questions. "
+            f"Respond with only a single letter: {letter_choice}."
+            if is_ynm
+            else "You are a medical expert answering clinical multiple choice questions. "
             f"Respond with only a single letter: {letter_choice}."
         )
 

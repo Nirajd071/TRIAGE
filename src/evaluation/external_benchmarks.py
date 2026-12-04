@@ -321,6 +321,16 @@ def run_excluir_benchmark(
 # 3. MIRAGE-style Clinical MCQ Accuracy (MedQA-USMLE + PubMedQA)
 # ---------------------------------------------------------------------------
 
+
+def _mirage_prompt_style(dataset_name: str, options: Optional[Dict[str, Any]] = None) -> str:
+    """Return checkpoint prompt version key for a MIRAGE sample."""
+    from src.core.prompt_builder import PromptBuilder
+
+    if dataset_name == "PubMedQA" or PromptBuilder.is_yes_no_maybe_options(options):
+        return "mcq_cot_yesno_v1"
+    return "mcq_cot"
+
+
 def _load_mirage_samples(n_per_dataset: int = 50) -> List[Dict[str, Any]]:
     from datasets import load_dataset
 
@@ -377,9 +387,10 @@ def run_mirage_benchmark(
 
     samples = _load_mirage_samples(n_per_dataset=n_per_dataset)
     built = build_arms(arms)
-    llm = llm_client or UnifiedLLMClient(model=LLM_MODEL, temperature=0.0, max_tokens=256)
+    llm = llm_client or UnifiedLLMClient(model=LLM_MODEL, temperature=0.0, max_tokens=384)
     prompt_builder = PromptBuilder()
     cfg_id = _hcad_config_id()
+    sample_opts_by_id = {s["id"]: s.get("options") for s in samples}
 
     ckpt = checkpoint_path or (RESULTS_DIR / "mirage_checkpoint.jsonl")
     ckpt.parent.mkdir(parents=True, exist_ok=True)
@@ -392,11 +403,15 @@ def run_mirage_benchmark(
                 rec = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            expected_style = _mirage_prompt_style(
+                rec.get("dataset", ""),
+                sample_opts_by_id.get(rec.get("id")),
+            )
             if (list(rec.get("arms", [])) == list(arms)
                     and rec.get("model", LLM_MODEL) == LLM_MODEL
                     and rec.get("n_per_dataset", n_per_dataset) == n_per_dataset
                     and rec.get("hcad_config_id", cfg_id) == cfg_id
-                    and rec.get("prompt_style") == "mcq_cot"):
+                    and rec.get("prompt_style") == expected_style):
                 completed[rec["id"]] = rec
 
     with open(ckpt, "a", encoding="utf-8") as cf:
@@ -417,7 +432,7 @@ def run_mirage_benchmark(
                         )
                     else:
                         msgs = arm.build_messages(sample["question"], contexts)
-                raw = llm.chat(msgs, temperature=0.0, max_tokens=256)
+                raw = llm.chat(msgs, temperature=0.0, max_tokens=384)
                 ret_abstained = bool(arm.retrieve is not None and len(contexts) == 0)
                 abstained = bool(_ABSTENTION_PAT.search(raw or ""))
                 pred = "X" if abstained else _extract_answer_letter(raw)
@@ -436,7 +451,7 @@ def run_mirage_benchmark(
                 "model": LLM_MODEL,
                 "n_per_dataset": n_per_dataset,
                 "hcad_config_id": cfg_id,
-                "prompt_style": "mcq_cot",
+                "prompt_style": _mirage_prompt_style(sample["dataset"], sample.get("options")),
                 "results": per_arm,
             }
             completed[sample["id"]] = rec

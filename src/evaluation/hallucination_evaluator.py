@@ -183,6 +183,12 @@ class HallucinationEvaluator:
             )
         import ollama
 
+        from unittest.mock import Base as _MockBase
+        _is_mock = isinstance(system, _MockBase)
+        _has_retrieve = not _is_mock and callable(getattr(system, "retrieve", None))
+        _closed_concise = not _is_mock and bool(getattr(system, "closed_book_concise", False))
+        _uses_concise = eval_mode == "system_answers" and (_has_retrieve or _closed_concise)
+
         results_by_difficulty: dict[str, dict] = {
             level: {"tp": 0, "fp": 0, "tn": 0, "fn": 0, "n_invalid": 0}
             for level in self.DIFFICULTY_LEVELS + ["all"]
@@ -201,7 +207,8 @@ class HallucinationEvaluator:
                 if (row.get("seed") == seed and row.get("n_requested") == num_samples
                         and row.get("classifier_model") == model_name
                         and (eval_mode != "system_answers"
-                             or row.get("system_model", LLM_MODEL) == LLM_MODEL)):
+                             or row.get("system_model", LLM_MODEL) == LLM_MODEL)
+                        and (not _uses_concise or row.get("prompt_style") == "concise_qa")):
                     done[row["sample_index"]] = row
 
         # Bounded calls: the module-level ollama.chat has NO timeout, so a
@@ -275,12 +282,8 @@ class HallucinationEvaluator:
                 elif eval_mode == "system_answers":
                     # Measure the RAG pipeline concisely so multi-section essay
                     # boilerplate does not inflate unsupported-claim flags.
-                    from unittest.mock import Base as _MockBase
                     try:
-                        _is_mock = isinstance(system, _MockBase)
-                        _has_retrieve = not _is_mock and callable(getattr(system, "retrieve", None))
-                        _closed_concise = not _is_mock and bool(getattr(system, "closed_book_concise", False))
-                        if _has_retrieve or _closed_concise:
+                        if _uses_concise:
                             import src.config as _cfg
                             from src.core.llm_client import UnifiedLLMClient
                             from src.core.prompt_builder import PromptBuilder
@@ -323,6 +326,8 @@ class HallucinationEvaluator:
                            "predictions": predictions, "actual": [False, True]}
                 if sample_index not in done:
                     extra = {"system_model": LLM_MODEL} if eval_mode == "system_answers" else {}
+                    if _uses_concise:
+                        extra["prompt_style"] = "concise_qa"
                     ckpt.write(json.dumps({**row, "seed": seed, "n_requested": num_samples,
                                            "classifier_model": model_name, **extra}) + "\n")
                     ckpt.flush()

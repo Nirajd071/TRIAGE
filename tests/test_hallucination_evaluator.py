@@ -237,5 +237,51 @@ class TestHallucinationEvaluator(unittest.TestCase):
         self.assertNotIn("Executive Clinical Summary", cb_messages[-1]["content"])
         self.assertIn("concise 2-3 sentence", cb_messages[-1]["content"])
 
+    def test_system_answers_concise_ignores_stale_essay_checkpoint(self):
+        import json
+        from src.config import JUDGE_OLLAMA_MODEL, LLM_MODEL
+
+        evaluator = HallucinationEvaluator()
+        evaluator._data = [
+            {"Question": "Q1", "Knowledge": ["K1"], "Ground Truth": "G1",
+             "Hallucinated Answer": "H1", "Difficulty Level": "easy"}
+        ]
+        ollama = types.ModuleType("ollama")
+        ollama.chat = MagicMock(return_value={"message": {"content": "FAITHFUL"}})
+
+        class _RetrieverSystem:
+            model_name = LLM_MODEL
+            def retrieve(self, q):
+                return [{"document": "K1", "score": 0.9}]
+            def retrieve_and_generate(self, q):
+                raise AssertionError("concise QA path should bypass retrieve_and_generate")
+
+        fake_client = MagicMock()
+        fake_client.chat.return_value = "Short grounded answer."
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            hallu_dir = Path(temp_dir) / "h"
+            hallu_dir.mkdir(parents=True, exist_ok=True)
+            ckpt = hallu_dir / "medhallu_hcad-rag_system_answers_checkpoint.jsonl"
+            ckpt.write_text(json.dumps({
+                "sample_index": 0, "difficulty": "easy", "predictions": [True],
+                "actual": [None], "seed": 42, "n_requested": None,
+                "classifier_model": JUDGE_OLLAMA_MODEL, "system_model": LLM_MODEL,
+            }) + "\n", encoding="utf-8")
+
+            with patch.dict(sys.modules, {"ollama": ollama}), patch(
+                "src.core.llm_client.UnifiedLLMClient", return_value=fake_client
+            ), patch(
+                "src.evaluation.hallucination_evaluator.TABLES_DIR", Path(temp_dir)
+            ), patch(
+                "src.evaluation.hallucination_evaluator.HALLU_DIR", hallu_dir
+            ), patch("src.wandb_tracking.WANDB_MODE", "disabled"):
+                result = evaluator.evaluate(_RetrieverSystem(), num_samples=None, system_name="HCAD-RAG")
+
+            self.assertEqual(fake_client.chat.call_count, 1)
+            self.assertEqual(result["overall"]["hallucination_rate"], 0.0)
+            written = [json.loads(l) for l in ckpt.read_text(encoding="utf-8").splitlines() if l.strip()]
+            self.assertEqual(written[-1].get("prompt_style"), "concise_qa")
+
 if __name__ == "__main__":
     unittest.main()

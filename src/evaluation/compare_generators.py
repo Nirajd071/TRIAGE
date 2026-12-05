@@ -142,8 +142,13 @@ def summarize_generator_run(source: Path) -> Tuple[Dict[str, Any], Dict[str, Dic
     med = _read_json_from_source(source, "hallucination/medhallu_hcad-rag.json") or {}
     med_hal = (med.get("overall") or {}).get("hallucination_rate")
     from src.config import safe_artifact_slug
-    det_slug = safe_artifact_slug(gen_model)
-    med_det = _read_json_from_source(source, f"hallucination/medhallu_detector_{det_slug}.json") or {}
+    det_slug = safe_artifact_slug(gen_model.replace(":", "-"))
+    det_slug_legacy = safe_artifact_slug(gen_model)
+    med_det = (
+        _read_json_from_source(source, f"hallucination/medhallu_detector_{det_slug}.json")
+        or _read_json_from_source(source, f"hallucination/medhallu_detector_{det_slug_legacy}.json")
+        or {}
+    )
     med_det_acc = (med_det.get("overall") or {}).get("accuracy")
 
     judges = [j.get("name") for j in (rm.get("judges") or []) if isinstance(j, dict)]

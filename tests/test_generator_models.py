@@ -362,6 +362,10 @@ def test_compare_generators_deduplicates_stale_peer_when_newer_run_present(tmp_p
         json.dumps(_make_bp("llama3.1:8b-instruct-q4_K_M", 62.1, 72.0, 77.0, "2026-12-03T10:00:00", extra_arms=True)),
         encoding="utf-8",
     )
+    (new_dir / "medhallu_detector_llama3.1-8b-instruct-q4_k_m.json").write_text(
+        json.dumps({"overall": {"accuracy": 0.7725}}),
+        encoding="utf-8",
+    )
     (gen1_dir / "base_paper_benchmark_results.json").write_text(
         json.dumps(_make_bp("gemma2:9b-instruct-q4_K_M", 68.4, 76.5, 78.5, "2026-12-01T10:00:00", extra_arms=True)),
         encoding="utf-8",
@@ -377,4 +381,5 @@ def test_compare_generators_deduplicates_stale_peer_when_newer_run_present(tmp_p
     assert llama_row["source"] == "fresh_results"
     assert llama_row["hcad"] == pytest.approx(77.0)
     assert llama_row["delta_vs_dense"] == pytest.approx(5.0)
+    assert llama_row["medhallu_det_acc"] == pytest.approx(0.772)
     assert "_timestamp" not in llama_row

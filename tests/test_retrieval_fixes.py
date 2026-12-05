@@ -83,8 +83,8 @@ def test_pre_gate_headroom_and_calibrated_ood_guard(monkeypatch):
     dim = 16
     q_vec = np.ones(dim, dtype=np.float32) / np.sqrt(dim)
 
-    def _mock_retriever(cands, logits, doc_scale=0.78):
-        r = HCADRetriever(graph=nx.Graph(), collection=None)
+    def _mock_retriever(cands, logits, doc_scale=0.78, k=0.0):
+        r = HCADRetriever(graph=nx.Graph(), collection=None, k=k)
         r._ner = SimpleNamespace(extract_entities=lambda _t: {})
         r._relation_extractor = SimpleNamespace(extract_rules=lambda _q, _e: [])
         r._decoupler = SimpleNamespace(
@@ -137,13 +137,14 @@ def test_pre_gate_headroom_and_calibrated_ood_guard(monkeypatch):
     ]
     monkeypatch.setenv("HCAD_GROUP_FACTS", "1")
     monkeypatch.setenv("HCAD_DENSE_ANCHOR_K", "0")
-    r_grp = _mock_retriever(grouped_cands, {c["document"]: 1.5 for c in grouped_cands}, doc_scale=0.70)
+    r_grp = _mock_retriever(grouped_cands, {c["document"]: 1.5 for c in grouped_cands}, doc_scale=0.70, k=-2.0)
     r_grp._transformer.compute_masked_similarities = lambda *a, **kw: (
         np.linspace(0.90, 0.60, len(grouped_cands), dtype=np.float32),
         np.full((len(grouped_cands), 3), 0.75, dtype=np.float32),
     )
-    out = r_grp.retrieve("What does DrugA treat?")
+    out = r_grp.retrieve("What does DrugA treat?", k=-2.0)
     assert len(out) == 5
+    assert len(out[0]["metadata"]["grouped_tails"]) == 5
 
 
 def test_ablation_and_config_fingerprint_and_compare_generators(tmp_path):

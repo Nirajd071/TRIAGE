@@ -374,7 +374,7 @@ def _hcad_config_id() -> str:
     )
     t_mode = os.getenv("HCAD_TENSOR_MODE", "static").strip().lower()
     return (
-        f"evidence-v3|gen={LLM_MODEL}|dw={dense_weight():g}"
+        f"evidence-v4|gen={LLM_MODEL}|dw={dense_weight():g}"
         f"|lw={lex_weight():g}|pol={int(polarity_scoring_enabled())}"
         f"|anchor={dense_anchor_k()}@{dense_anchor_min():g}"
         f"|group={int(group_kg_facts_enabled())}|tm={t_mode}"

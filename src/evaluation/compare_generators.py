@@ -141,6 +141,8 @@ def summarize_generator_run(source: Path) -> Tuple[Dict[str, Any], Dict[str, Dic
     pol_hcad = ((pol.get("arms") or {}).get("hcad") or {}).get("pair_accuracy", {}).get("mean")
     med = _read_json_from_source(source, "hallucination/medhallu_hcad-rag.json") or {}
     med_hal = (med.get("overall") or {}).get("hallucination_rate")
+    med_dense = _read_json_from_source(source, "hallucination/medhallu_dense_rag_s-pubmedbert_top-5.json") or {}
+    med_dense_hal = (med_dense.get("overall") or {}).get("hallucination_rate")
     from src.config import safe_artifact_slug
     det_slug = safe_artifact_slug(gen_model.replace(":", "-"))
     det_slug_legacy = safe_artifact_slug(gen_model)
@@ -181,6 +183,7 @@ def summarize_generator_run(source: Path) -> Tuple[Dict[str, Any], Dict[str, Dic
         "mirage_graphrag_acc": round(float(mir_graph), 3) if mir_graph is not None else None,
         "mirage_hcad_acc": round(float(mir_hcad), 3) if mir_hcad is not None else None,
         "medhallu_hal_rate": round(float(med_hal), 3) if med_hal is not None else None,
+        "medhallu_dense_hal_rate": round(float(med_dense_hal), 3) if med_dense_hal is not None else None,
         "medhallu_det_acc": round(float(med_det_acc), 3) if med_det_acc is not None else None,
         "_timestamp": str(bp.get("timestamp") or ""),
     }
@@ -432,6 +435,7 @@ def plot_multi_generator_external(
     if has_med:
         ax = axes[p_idx]
         med_series = [
+            ("medhallu_dense_hal_rate", "Dense Hallucination Rate (% ↓)", "#64748B"),
             ("medhallu_hal_rate", "HCAD Hallucination Rate (% ↓)", "#D55E00"),
             ("medhallu_det_acc", "Detector Accuracy (% ↑)", "#0072B2"),
         ]

@@ -612,8 +612,8 @@ ABLATION_ENV = {
     "hcad_no_gs": {"HCAD_ORTHO_STRENGTH": "0.0"},
     # The JEV decision gate is bypassed after the Heaviside filter.
     "hcad_no_gate": {"HCAD_DECISION_GATE": "0"},
-    # Uniform (isotropic) feature weights instead of degree/conf/IDF blocks.
-    "hcad_no_aniso": {"HCAD_ANISO_DIM_WEIGHTING": "0"},
+    # Uniform (isotropic) feature weights & static tensor instead of learned/block weights.
+    "hcad_no_aniso": {"HCAD_ANISO_DIM_WEIGHTING": "0", "HCAD_TENSOR_MODE": "static"},
 }
 
 

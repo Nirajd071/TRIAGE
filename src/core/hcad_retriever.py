@@ -30,6 +30,7 @@ from src.config import (
     dense_anchor_min,
     dense_weight,
     gate_min_relevance,
+    group_kg_facts_enabled,
     lex_weight,
     map_query_relation,
     map_relation_text,
@@ -435,38 +436,58 @@ class HCADRetriever:
                 [query], convert_to_numpy=True, normalize_embeddings=True
             ), dtype=np.float32)
             self._last_query_embedding = q_vec[0]
+            def _ingest_chroma_results(results_dict: dict) -> None:
+                documents = (results_dict.get("documents") or [[]])[0] or []
+                metadatas = (results_dict.get("metadatas") or [[]])[0] or []
+                distances = (results_dict.get("distances") or [[]])[0] or []
+                for i, doc in enumerate(documents):
+                    meta = dict(metadatas[i]) if i < len(metadatas) and metadatas[i] else {}
+                    cand = {
+                        "document": doc,
+                        "metadata": meta,
+                        "score": 1.0 - distances[i] if i < len(distances) else 0.0,
+                        "source": "vector",
+                    }
+                    rel = meta.get("relation") or ""
+                    if rel and meta.get("head_name") and meta.get("tail_name"):
+                        oriented = self._kg_candidate(
+                            meta["head_name"], meta.get("head_type", ""), rel,
+                            meta["tail_name"], meta.get("tail_type", ""),
+                            cand["score"], "vector", meta.get("display_relation"),
+                        )
+                        if oriented["document"] != doc:
+                            # reversed PrimeKG copy: re-rendered, so its stored
+                            # similarity no longer describes this text
+                            cand = oriented
+                        else:
+                            cand["dense_score"] = cand["score"]
+                    else:
+                        cand["dense_score"] = cand["score"]
+                    if cand["document"] not in seen_docs:
+                        vector_cands.append(cand)
+                        seen_docs.add(cand["document"])
+
             results = self.collection.query(
                 query_embeddings=q_vec.tolist(), n_results=n_vector
             )
-            documents = (results.get("documents") or [[]])[0] or []
-            metadatas = (results.get("metadatas") or [[]])[0] or []
-            distances = (results.get("distances") or [[]])[0] or []
-            for i, doc in enumerate(documents):
-                meta = dict(metadatas[i]) if i < len(metadatas) and metadatas[i] else {}
-                cand = {
-                    "document": doc,
-                    "metadata": meta,
-                    "score": 1.0 - distances[i] if i < len(distances) else 0.0,
-                    "source": "vector",
-                }
-                rel = meta.get("relation") or ""
-                if rel and meta.get("head_name") and meta.get("tail_name"):
-                    oriented = self._kg_candidate(
-                        meta["head_name"], meta.get("head_type", ""), rel,
-                        meta["tail_name"], meta.get("tail_type", ""),
-                        cand["score"], "vector", meta.get("display_relation"),
+            _ingest_chroma_results(results)
+
+            # Ensure clinical prose chunks (PMC / textbooks) aren't drowned out
+            # by PrimeKG triples in the unified Chroma collection.
+            prose_count = sum(
+                1 for c in vector_cands
+                if (c.get("metadata") or {}).get("doc_type") == "clinical_text"
+            )
+            if prose_count < 2 and n_vector >= 5:
+                try:
+                    prose_results = self.collection.query(
+                        query_embeddings=q_vec.tolist(),
+                        n_results=min(5, n_vector),
+                        where={"doc_type": "clinical_text"},
                     )
-                    if oriented["document"] != doc:
-                        # reversed PrimeKG copy: re-rendered, so its stored
-                        # similarity no longer describes this text
-                        cand = oriented
-                    else:
-                        cand["dense_score"] = cand["score"]
-                else:
-                    cand["dense_score"] = cand["score"]
-                if cand["document"] not in seen_docs:
-                    vector_cands.append(cand)
-                    seen_docs.add(cand["document"])
+                    _ingest_chroma_results(prose_results)
+                except Exception as prose_exc:
+                    logger.debug("Prose-filtered vector query skipped: %s", prose_exc)
         except Exception as e:
             self._handle_vector_error(e)
 
@@ -505,6 +526,9 @@ class HCADRetriever:
             return data.get("name", str(n)), data.get("node_type", "unknown")
 
         if hypergraph is not None:
+            resolved_ids = {nid for _, nid in resolved}
+            bridge_neighbors: list[Any] = []
+            seen_bridge_nbs = set(resolved_ids)
             for matched_name, node_id in resolved:
                 try:
                     hyperedges = hypergraph.relation_hyperedges(node_id)
@@ -523,6 +547,10 @@ class HCADRetriever:
                         break
                     per_edge = 0
                     for u, v in he["edges"]:
+                        nb = v if u == node_id else u
+                        if nb not in seen_bridge_nbs and len(bridge_neighbors) < 6:
+                            bridge_neighbors.append(nb)
+                            seen_bridge_nbs.add(nb)
                         if per_edge >= GRAPH_TRIPLES_PER_HYPEREDGE or emitted >= GRAPH_TRIPLES_PER_ENTITY:
                             break
                         head_name, head_type = _node(u)
@@ -537,6 +565,45 @@ class HCADRetriever:
                         seen_docs.add(cand["document"])
                         per_edge += 1
                         emitted += 1
+
+            # Controlled 2-hop bridge expansion for multi-hop/Tier-3 clinical queries.
+            two_hop_emitted = 0
+            for nb_id in bridge_neighbors[:4]:
+                if two_hop_emitted >= 8:
+                    break
+                try:
+                    nb_hyperedges = hypergraph.relation_hyperedges(nb_id)
+                except Exception:
+                    continue
+                if not nb_hyperedges:
+                    continue
+                nb_hyperedges.sort(key=lambda h: (h["relation"] not in wanted_relations,
+                                                  -h["importance"]))
+                nb_max_imp = max(h["importance"] for h in nb_hyperedges) or 1.0
+                nb_emitted = 0
+                for he in nb_hyperedges:
+                    if nb_emitted >= 2 or two_hop_emitted >= 8:
+                        break
+                    # Prioritize edges connecting back to another resolved query entity.
+                    edges_ordered = sorted(
+                        he["edges"],
+                        key=lambda uv: not (uv[0] in resolved_ids or uv[1] in resolved_ids),
+                    )
+                    for u, v in edges_ordered:
+                        if nb_emitted >= 2 or two_hop_emitted >= 8:
+                            break
+                        head_name, head_type = _node(u)
+                        tail_name, tail_type = _node(v)
+                        cand = self._kg_candidate(
+                            head_name, head_type, he["relation"], tail_name, tail_type,
+                            0.35 * he["importance"] / nb_max_imp, "graph_hyperedge",
+                        )
+                        if cand["document"] in seen_docs:
+                            continue
+                        graph_cands.append(cand)
+                        seen_docs.add(cand["document"])
+                        nb_emitted += 1
+                        two_hop_emitted += 1
 
         # -- 3. n-ary fact channel --------------------------------------------
         # Paper parity (Sec. 3.4): retrieval against hyperedges/facts in
@@ -606,6 +673,25 @@ class HCADRetriever:
             if cand.get("source") != "vector" or not cand.get("document"):
                 continue
             anchors.append({**cand, "phi_final": float(phi_scores[idx]), "anchor": True})
+        if (
+            k_anchor >= 2
+            and len(anchors) == k_anchor
+            and not any((a.get("metadata") or {}).get("doc_type") == "clinical_text" for a in anchors)
+        ):
+            for i in order:
+                idx = int(i)
+                if dense[idx] < floor:
+                    break
+                if pol_adj is not None and float(pol_adj[idx]) < 0.0:
+                    continue
+                cand = candidates[idx]
+                if (
+                    cand.get("source") == "vector"
+                    and cand.get("document")
+                    and (cand.get("metadata") or {}).get("doc_type") == "clinical_text"
+                ):
+                    anchors[-1] = {**cand, "phi_final": float(phi_scores[idx]), "anchor": True}
+                    break
         return anchors
 
     def _dense_similarities(self, query: str, candidates: list[dict]) -> np.ndarray:
@@ -900,7 +986,7 @@ class HCADRetriever:
             and self.enable_decision_gate
             and float(ce_probs.max()) < 0.25
             and float(phi_struct.max()) < 0.55
-            and float(dense.max()) < 0.72
+            and float(dense.max()) < 0.82
         ):
             timings["scoring_and_filter"] = time.perf_counter() - _t
             logger.warning(
@@ -909,11 +995,16 @@ class HCADRetriever:
             )
             return []
 
+        pre_gate_cap = (
+            MAX_EVIDENCE_ITEMS * 3
+            if (group_kg_facts_enabled() and self.enable_decision_gate and decision_gate_enabled())
+            else MAX_EVIDENCE_ITEMS
+        )
         filtered = self._filter.filter_contexts(
             candidates,
             np.asarray(phi_scores),
             k=k,
-            max_top_k=MAX_EVIDENCE_ITEMS,
+            max_top_k=pre_gate_cap,
         )
         # Dense anchor (see config.DENSE_ANCHOR_K): the best full-text matches
         # are always part of the evidence; the structure-ranked survivors

@@ -396,28 +396,32 @@ def run_mirage_benchmark(
     ckpt.parent.mkdir(parents=True, exist_ok=True)
     completed: Dict[str, Dict[str, Any]] = {}
     stale_count = 0
+    raw_lines = 0
     if ckpt.exists():
         for line in ckpt.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
+            raw_lines += 1
             try:
                 rec = json.loads(line)
             except json.JSONDecodeError:
                 stale_count += 1
                 continue
+            rec_id = rec.get("id")
             expected_style = _mirage_prompt_style(
                 rec.get("dataset", ""),
-                sample_opts_by_id.get(rec.get("id")),
+                sample_opts_by_id.get(rec_id),
             )
-            if (list(rec.get("arms", [])) == list(arms)
+            if (rec_id in sample_opts_by_id
+                    and list(rec.get("arms", [])) == list(arms)
                     and rec.get("model", LLM_MODEL) == LLM_MODEL
                     and rec.get("n_per_dataset", n_per_dataset) == n_per_dataset
                     and rec.get("hcad_config_id", cfg_id) == cfg_id
                     and rec.get("prompt_style") == expected_style):
-                completed[rec["id"]] = rec
+                completed[rec_id] = rec
             else:
                 stale_count += 1
-    if stale_count > 0:
+    if stale_count > 0 or raw_lines != len(completed):
         ckpt.write_text(
             "".join(json.dumps(r) + "\n" for r in completed.values()),
             encoding="utf-8",

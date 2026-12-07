@@ -561,6 +561,36 @@ def _question_set_id(samples: list[dict]) -> str:
     payload = json.dumps(contract, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
+def _checkpoint_skip_reason(
+    record: Dict[str, Any],
+    pool: str,
+    question_set_id: str,
+    required_arms: Optional[Sequence[str]],
+    required_judges: Optional[Sequence[str]],
+) -> Optional[str]:
+    """Return None if ``record`` counts as completed, else a diagnostic reason key."""
+    if record.get("question_pool") != pool:
+        return "wrong_pool"
+    if record.get("question_set_id") != question_set_id:
+        return "wrong_set_id"
+    if required_arms is not None or required_judges is not None:
+        if record.get("schema") != 2:
+            return "legacy_schema"
+        if required_arms is not None and not set(required_arms) <= set(
+                (record.get("arms") or {}).keys()):
+            return "missing_arms"
+        if required_judges is not None and not _config_matches(record, required_judges):
+            if list(record.get("judges") or []) != list(required_judges):
+                return "wrong_judges"
+            return "wrong_hcad_config"
+        scores = record.get("scores") or {}
+        if scores and not any(
+            (v or {}).get("n_valid_judges", 1) > 0 for v in scores.values()
+        ):
+            return "zero_valid_judges"
+    return None
+
+
 def _completed_questions_from_checkpoint(
     checkpoint_path: Path, pool: str, question_set_id: str,
     required_arms: Optional[Sequence[str]] = None,
@@ -575,6 +605,9 @@ def _completed_questions_from_checkpoint(
     instead of being silently mixed into the new protocol.
     """
     completed: set[str] = set()
+    skipped_by_question: Dict[str, str] = {}
+    bad_json = 0
+    first_mismatch: Dict[str, str] = {}
     if checkpoint_path.exists():
         with open(checkpoint_path, "r", encoding="utf-8") as f:
             for line in f:
@@ -586,24 +619,44 @@ def _completed_questions_from_checkpoint(
                     # A killed session can leave a truncated final line; the
                     # aggregation path already skips those - resume must not
                     # crash on the exact failures it exists to recover from.
+                    bad_json += 1
                     continue
-                if (record.get("question_pool") == pool
-                        and record.get("question_set_id") == question_set_id):
-                    if required_arms is not None or required_judges is not None:
-                        if record.get("schema") != 2:
-                            continue
-                        if required_arms is not None and not set(required_arms) <= set(
-                                (record.get("arms") or {}).keys()):
-                            continue
-                        if required_judges is not None and not _config_matches(
-                                record, required_judges):
-                            continue
-                        scores = record.get("scores") or {}
-                        if scores and not any(
-                            (v or {}).get("n_valid_judges", 1) > 0 for v in scores.values()
-                        ):
-                            continue
-                    completed.add(record["question"])
+                reason = _checkpoint_skip_reason(
+                    record, pool, question_set_id, required_arms, required_judges,
+                )
+                q = record.get("question")
+                if reason is None and q:
+                    completed.add(q)
+                    skipped_by_question.pop(q, None)
+                    continue
+                if q and q not in completed:
+                    skipped_by_question[q] = reason or "missing_question"
+                    if reason == "wrong_hcad_config" and reason not in first_mismatch:
+                        first_mismatch[reason] = f"saw {record.get('hcad_config_id')!r}"
+                    elif reason == "wrong_judges" and reason not in first_mismatch:
+                        first_mismatch[reason] = f"saw {record.get('judges')!r}"
+                    elif reason == "wrong_set_id" and reason not in first_mismatch:
+                        first_mismatch[reason] = f"saw {record.get('question_set_id')!r}"
+                    elif reason == "missing_arms" and reason not in first_mismatch:
+                        have = sorted((record.get("arms") or {}).keys())
+                        first_mismatch[reason] = f"have arms {have!r}"
+    if bad_json or skipped_by_question:
+        reason_counts: Dict[str, int] = {}
+        for reason in skipped_by_question.values():
+            reason_counts[reason] = reason_counts.get(reason, 0) + 1
+        if bad_json:
+            reason_counts["bad_json"] = bad_json
+        logger.warning(
+            "Checkpoint %s skipped %d question(s)/line(s): %s (details=%s; expected pool=%r, set_id=%s, judges=%s, hcad_config=%s)",
+            checkpoint_path,
+            sum(reason_counts.values()),
+            reason_counts,
+            first_mismatch,
+            pool,
+            question_set_id,
+            list(required_judges) if required_judges is not None else None,
+            _hcad_config_id(),
+        )
     return completed
 
 def _grounded_mode_counts(
@@ -1330,6 +1383,129 @@ def aggregate_results(records: Dict[str, Any], arm_ids: List[str],
 
 
 # ---------------------------------------------------------------------------
+# Phase-1 generation cache + Phase-2 judging helpers
+# ---------------------------------------------------------------------------
+
+def _gen_cache_path(checkpoint_path: Path) -> Path:
+    """Return sibling Phase-1 generation cache path (isolated per checkpoint)."""
+    return checkpoint_path.with_name(f"{checkpoint_path.stem}_gen_cache.jsonl")
+
+
+def _load_gen_cache(
+    cache_path: Path,
+    pool: str,
+    question_set_id: str,
+    required_arms: Sequence[str],
+    hcad_config_id: str,
+    generator_model: str,
+) -> Dict[str, Dict[str, Any]]:
+    """Load Phase-1 generated answers and metrics matching this exact run config."""
+    cached: Dict[str, Dict[str, Any]] = {}
+    if not cache_path.exists():
+        return cached
+    req_set = set(required_arms)
+    with open(cache_path, "r", encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if (
+                record.get("question_pool") != pool
+                or record.get("question_set_id") != question_set_id
+                or record.get("hcad_config_id") != hcad_config_id
+                or record.get("generator_model") != generator_model
+            ):
+                continue
+            if not req_set <= set((record.get("answers") or {}).keys()):
+                continue
+            if not req_set <= set((record.get("answer_evidence") or {}).keys()):
+                continue
+            latency = record.get("latency") or {}
+            if not all(ARM_LABELS[a] in latency for a in required_arms):
+                continue
+            q = record.get("question")
+            if q:
+                cached[q] = record
+    return cached
+
+
+def _generate_and_cache_sample(
+    sample: Dict[str, Any],
+    arm_ids: Sequence[str],
+    systems: Dict[str, BenchmarkArm],
+    latency_runs: int,
+    question_pool: str,
+    question_set_id: str,
+    hcad_config_id: str,
+    gen_cache_path: Path,
+) -> Dict[str, Any]:
+    """Phase 1 for one sample: retrieve, generate answers, compute metrics, cache to disk."""
+    q = sample["question"]
+    ref = sample["reference"]
+    answers: Dict[str, str] = {}
+    answer_evidence: Dict[str, str] = {}
+    contexts_by_arm: Dict[str, List[Dict[str, Any]]] = {}
+    latency: Dict[str, Dict[str, Any]] = {}
+    for arm_id in arm_ids:
+        arm = systems[arm_id]
+        contexts, lat = timed_retrieval(arm, q, latency_runs)
+        answer, gen_stats = generate_answer(arm, q, contexts)
+        lat["generation"] = gen_stats
+        answers[arm_id] = answer
+        contexts_by_arm[arm_id] = contexts
+        answer_evidence[arm_id] = (
+            _format_retrieved_evidence(contexts, "Doc")
+            if arm.retrieve is not None
+            else "No retrieved evidence was supplied for this answer."
+        )
+        latency[arm.label] = lat
+        logger.info("  %-40s t_ret=%.3fs t_gen=%.2fs ctx=%d", arm.label,
+                    lat["t_retrieval"], gen_stats["t_generation"], lat["n_contexts"])
+
+    sample_retrieval: Dict[str, Dict[str, float]] = {}
+    sample_citations: Dict[str, Dict[str, Any]] = {}
+    sample_evidence: Dict[str, Dict[str, Any]] = {}
+    for arm_id in arm_ids:
+        if systems[arm_id].retrieve is None:
+            continue
+        label, contexts = ARM_LABELS[arm_id], contexts_by_arm[arm_id]
+        relevance = _ranked_relevance(ref, contexts)
+        sample_evidence[label] = _evidence_stats(contexts, relevance)
+        if sample.get("source") == "paper_protocol":
+            sample_retrieval[label] = {
+                "ndcg_at_k": round(ndcg_at_k(relevance, k=RETRIEVAL_K), 4),
+                "recall_at_k": round(recall_at_k(relevance, k=RETRIEVAL_K), 4),
+            }
+        sample_citations[label] = citation_precision(
+            answers[arm_id], [_context_document(c) for c in contexts])
+
+    hcad_contexts = contexts_by_arm.get("hcad") or []
+    gen_record = {
+        "question": q,
+        "question_pool": sample.get("pool", question_pool),
+        "question_set_id": question_set_id,
+        "hcad_config_id": hcad_config_id,
+        "generator_model": LLM_MODEL,
+        "arms": {a: ARM_LABELS[a] for a in arm_ids},
+        "grounded_mode": "grounded" if hcad_contexts else "parametric",
+        "n_hcad_contexts": len(hcad_contexts),
+        "answers": answers,
+        "answer_evidence": answer_evidence,
+        "latency": latency,
+        "retrieval": sample_retrieval,
+        "evidence_stats": sample_evidence,
+        "citations": sample_citations,
+    }
+    gen_cache_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(gen_cache_path, "a", encoding="utf-8") as gf:
+        gf.write(json.dumps(gen_record) + "\n")
+    return gen_record
+
+
+# ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
 
@@ -1391,10 +1567,10 @@ def run_benchmark(num_samples: int = 10, output_path: Optional[Path] = None,
 
     checkpoint_path = RESULTS_DIR / os.getenv(
         "BENCHMARK_CHECKPOINT", "base_paper_checkpoint.jsonl")
+    gen_cache_path = _gen_cache_path(checkpoint_path)
     question_cache_path = _paper_question_cache_path(num_samples, question_pool)
     question_set_id = _question_set_id(samples)
     checkpoint_upload_every = int(os.getenv("WANDB_CHECKPOINT_EVERY", "5"))
-    evaluated_this_session = 0
     completed_questions = _completed_questions_from_checkpoint(
         checkpoint_path, question_pool, question_set_id,
         required_arms=arm_ids, required_judges=judge_names,
@@ -1402,28 +1578,60 @@ def run_benchmark(num_samples: int = 10, output_path: Optional[Path] = None,
     logger.info("Resuming: %d samples already checkpointed.", len(completed_questions))
     pairs = selection_pairs(arm_ids)
 
+    pending = []
     for idx, sample in enumerate(samples):
+        if sample["question"] in completed_questions:
+            logger.info("Skipping checkpointed sample %d/%d.", idx + 1, len(samples))
+        else:
+            pending.append((idx, sample))
+
+    # Two-phase execution (MedHallu-style): finish ALL pending generation first
+    # while keeping the generator warm in VRAM and caching each sample to disk,
+    # then load the judge once so 12h kills never lose generated answers or waste
+    # ~60 generator <-> judge model swaps.
+    cached_gen = _load_gen_cache(
+        gen_cache_path, pool=question_pool, question_set_id=question_set_id,
+        required_arms=arm_ids, hcad_config_id=hcad_config_id,
+        generator_model=LLM_MODEL,
+    )
+    gen_hits = sum(1 for _i, s in pending if s["question"] in cached_gen)
+    if pending:
+        logger.info(
+            "Phase 1 (Retrieval & Generation): %d pending sample(s), %d cache hit(s) in %s.",
+            len(pending), gen_hits, gen_cache_path,
+        )
+    generated_this_session = 0
+    for idx, sample in pending:
+        q = sample["question"]
+        if q in cached_gen:
+            logger.info("Phase 1 [cache hit] Sample %d/%d: %.70s...", idx + 1, len(samples), q)
+            continue
+        logger.info("Phase 1 [Generate] Sample %d/%d: %.70s...", idx + 1, len(samples), q)
+        cached_gen[q] = _generate_and_cache_sample(
+            sample=sample, arm_ids=arm_ids, systems=systems,
+            latency_runs=latency_runs, question_pool=question_pool,
+            question_set_id=question_set_id, hcad_config_id=hcad_config_id,
+            gen_cache_path=gen_cache_path,
+        )
+        generated_this_session += 1
+        if checkpoint_upload_every > 0 and generated_this_session % checkpoint_upload_every == 0:
+            upload_checkpoint_artifact([checkpoint_path, question_cache_path, gen_cache_path])
+
+    if (checkpoint_upload_every > 0 and generated_this_session > 0
+            and generated_this_session % checkpoint_upload_every != 0):
+        upload_checkpoint_artifact([checkpoint_path, question_cache_path, gen_cache_path])
+
+    if pending:
+        logger.info("Phase 2 (Judging): evaluating %d generated sample(s).", len(pending))
+    evaluated_this_session = 0
+    required_labels = {ARM_LABELS[a] for a in arm_ids}
+    for idx, sample in pending:
         q = sample["question"]
         ref = sample["reference"]
-        if q in completed_questions:
-            logger.info("Skipping checkpointed sample %d/%d.", idx + 1, len(samples))
-            continue
-        logger.info("Evaluating Sample %d/%d: %.70s...", idx + 1, len(samples), q)
-
-        answers, evidence, contexts_by_arm, latency = {}, {}, {}, {}
-        for arm_id in arm_ids:
-            arm = systems[arm_id]
-            contexts, lat = timed_retrieval(arm, q, latency_runs)
-            answer, gen_stats = generate_answer(arm, q, contexts)
-            lat["generation"] = gen_stats
-            answers[arm_id] = answer
-            contexts_by_arm[arm_id] = contexts
-            evidence[arm_id] = (_format_retrieved_evidence(contexts, "Doc")
-                                if arm.retrieve is not None else
-                                "No retrieved evidence was supplied for this answer.")
-            latency[arm.label] = lat
-            logger.info("  %-40s t_ret=%.3fs t_gen=%.2fs ctx=%d", arm.label,
-                        lat["t_retrieval"], gen_stats["t_generation"], lat["n_contexts"])
+        gen_rec = cached_gen[q]
+        answers = gen_rec["answers"]
+        evidence = gen_rec["answer_evidence"]
+        logger.info("Phase 2 [Judge] Sample %d/%d: %.70s...", idx + 1, len(samples), q)
 
         # Judge inputs use neutral [Doc i] citation tags for every arm (blind
         # judging); raw answers are kept for citation precision below.
@@ -1441,24 +1649,7 @@ def run_benchmark(num_samples: int = 10, output_path: Optional[Path] = None,
             for a, b in pairs
         }
 
-        sample_retrieval: Dict[str, Dict[str, float]] = {}
-        sample_citations: Dict[str, Dict[str, Any]] = {}
-        sample_evidence: Dict[str, Dict[str, Any]] = {}
-        for arm_id in arm_ids:
-            if systems[arm_id].retrieve is None:
-                continue
-            label, contexts = ARM_LABELS[arm_id], contexts_by_arm[arm_id]
-            relevance = _ranked_relevance(ref, contexts)
-            sample_evidence[label] = _evidence_stats(contexts, relevance)
-            if sample.get("source") == "paper_protocol":
-                sample_retrieval[label] = {
-                    "ndcg_at_k": round(ndcg_at_k(relevance, k=RETRIEVAL_K), 4),
-                    "recall_at_k": round(recall_at_k(relevance, k=RETRIEVAL_K), 4),
-                }
-            sample_citations[label] = citation_precision(
-                answers[arm_id], [_context_document(c) for c in contexts])
-
-        hcad_contexts = contexts_by_arm.get("hcad") or []
+        n_hcad_contexts = int(gen_rec.get("n_hcad_contexts", 0))
         with open(checkpoint_path, "a", encoding="utf-8") as ckpt:
             ckpt.write(json.dumps({
                 "schema": 2,
@@ -1472,20 +1663,30 @@ def run_benchmark(num_samples: int = 10, output_path: Optional[Path] = None,
                 "arms": {a: ARM_LABELS[a] for a in arm_ids},
                 "judges": judge_names,
                 "hcad_config_id": hcad_config_id,
-                "grounded_mode": "grounded" if hcad_contexts else "parametric",
-                "n_hcad_contexts": len(hcad_contexts),
+                "grounded_mode": gen_rec.get(
+                    "grounded_mode", "grounded" if n_hcad_contexts else "parametric"),
+                "n_hcad_contexts": n_hcad_contexts,
                 "answers": {ARM_LABELS[a]: answers[a] for a in arm_ids},
                 "scores": scores,
                 "selection": selection,
-                "latency": latency,
-                "retrieval": sample_retrieval,
-                "evidence": sample_evidence,
-                "citations": sample_citations,
+                "latency": {ARM_LABELS[a]: gen_rec["latency"][ARM_LABELS[a]] for a in arm_ids},
+                "retrieval": {
+                    k: v for k, v in (gen_rec.get("retrieval") or {}).items()
+                    if k in required_labels
+                },
+                "evidence": {
+                    k: v for k, v in (gen_rec.get("evidence_stats") or {}).items()
+                    if k in required_labels
+                },
+                "citations": {
+                    k: v for k, v in (gen_rec.get("citations") or {}).items()
+                    if k in required_labels
+                },
             }) + "\n")
 
         evaluated_this_session += 1
         if checkpoint_upload_every > 0 and evaluated_this_session % checkpoint_upload_every == 0:
-            upload_checkpoint_artifact([checkpoint_path, question_cache_path])
+            upload_checkpoint_artifact([checkpoint_path, question_cache_path, gen_cache_path])
 
         # Abort when a judge is broken (OOM, timeouts, unparseable JSON): its
         # verdicts are missing, so the run would measure nothing for it. Two
@@ -1508,7 +1709,7 @@ def run_benchmark(num_samples: int = 10, output_path: Optional[Path] = None,
                 )
 
     if checkpoint_upload_every > 0 and evaluated_this_session > 0 and evaluated_this_session % checkpoint_upload_every != 0:
-        upload_checkpoint_artifact([checkpoint_path, question_cache_path])
+        upload_checkpoint_artifact([checkpoint_path, question_cache_path, gen_cache_path])
 
     records = _records_from_checkpoint(
         checkpoint_path, {s["question"] for s in samples}, question_pool=question_pool,

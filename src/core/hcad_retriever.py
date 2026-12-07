@@ -23,6 +23,7 @@ from src.config import (
     SCORE_WEIGHT_ENTITY,
     SCORE_WEIGHT_MODIFIER,
     SCORE_WEIGHT_RELATION,
+    aniso_channel_weighting_enabled,
     aniso_dim_weighting_enabled,
     cross_encoder_weight,
     decision_gate_enabled,
@@ -770,7 +771,8 @@ class HCADRetriever:
         lam_override = a_override = None
         if self._tensor_override is not None:
             lam_override, a_override = self._tensor_override
-        if self.enable_aniso and (tensor is not None or lam_override is not None):
+        aniso_active = self.enable_aniso and aniso_channel_weighting_enabled()
+        if aniso_active and (tensor is not None or lam_override is not None):
             import torch
             from src.core.dynamic_tensor import make_query_features
             deg, conf, idf = self._transformer.graph_block_stats(
@@ -869,9 +871,12 @@ class HCADRetriever:
         if component_a is not None:
             channel_weights = (float(component_a[0]), float(component_a[1]),
                                float(component_a[2]))
-        else:
+        elif aniso_active:
             channel_weights = (SCORE_WEIGHT_ENTITY, SCORE_WEIGHT_RELATION,
                                SCORE_WEIGHT_MODIFIER)
+        else:
+            # Isotropic channel weighting when anisotropic weighting is ablated.
+            channel_weights = (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)
 
         if presence_masking_enabled():
             # Deliverable-B: query-conditioned channel-presence masking.

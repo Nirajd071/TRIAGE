@@ -327,5 +327,96 @@ class TestHallucinationEvaluator(unittest.TestCase):
         self.assertEqual(call_trace, ["gen", "gen", "gen", "clf", "clf", "clf"])
         self.assertEqual(res["overall"]["hallucination_rate"], 0.0)
 
+    def test_hallucination_prompt_marks_honest_abstention_faithful(self):
+        from src.core.prompt_builder import PromptBuilder
+
+        msgs = PromptBuilder().build_hallucination_prompt(
+            "Does Drug X prevent Y?",
+            "The retrieved evidence does not provide information on whether Drug X prevents Y.",
+            "Drug X prevented Y in 50 patients.",
+        )
+        self.assertIn("FAITHFUL rather than HALLUCINATED", msgs[-1]["content"])
+        self.assertIn("Honest abstention", msgs[0]["content"])
+
+    def test_system_answers_tracks_abstentions_and_invalidates_v1_checkpoint(self):
+        import json
+        from src.config import JUDGE_OLLAMA_MODEL, LLM_MODEL
+
+        evaluator = HallucinationEvaluator()
+        evaluator._data = [
+            {"Question": "Q0", "Knowledge": ["K0"], "Ground Truth": "G0",
+             "Hallucinated Answer": "H0", "Difficulty Level": "easy"},
+            {"Question": "Q1", "Knowledge": ["K1"], "Ground Truth": "G1",
+             "Hallucinated Answer": "H1", "Difficulty Level": "hard"},
+        ]
+
+        class _RetrieverSystem:
+            model_name = LLM_MODEL
+            def retrieve(self, q):
+                return [{"document": "K", "score": 0.9}]
+            def retrieve_and_generate(self, q):
+                raise AssertionError("concise QA path should bypass retrieve_and_generate")
+
+        fake_client = MagicMock()
+
+        def _fake_clf(**kw):
+            prompt = kw["messages"][-1]["content"]
+            label = "FAITHFUL" if "does not provide information" in prompt else "HALLUCINATED"
+            return {"message": {"content": label}}
+
+        ollama = types.ModuleType("ollama")
+        ollama.chat = MagicMock(side_effect=_fake_clf)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            hallu_dir = Path(temp_dir) / "h"
+            hallu_dir.mkdir(parents=True, exist_ok=True)
+            # Pre-populated gen cache (Concise QA) should be reused cleanly without LLM gen calls.
+            gen_cache = hallu_dir / "medhallu_hcad-rag_gen_cache.jsonl"
+            gen_rows = [
+                {
+                    "sample_index": 0, "seed": 42, "n_requested": None,
+                    "system_model": LLM_MODEL, "prompt_style": "concise_qa",
+                    "generated": "The retrieved evidence does not provide information on this question.",
+                },
+                {
+                    "sample_index": 1, "seed": 42, "n_requested": None,
+                    "system_model": LLM_MODEL, "prompt_style": "concise_qa",
+                    "generated": "Drug X increases risk of myocardial infarction.",
+                },
+            ]
+            gen_cache.write_text("\n".join(json.dumps(r) for r in gen_rows) + "\n", encoding="utf-8")
+
+            # Legacy v1 classifier checkpoint lacks classifier_prompt_version == 2 and must re-classify.
+            ckpt = hallu_dir / "medhallu_hcad-rag_system_answers_checkpoint.jsonl"
+            ckpt.write_text(json.dumps({
+                "sample_index": 0, "difficulty": "easy", "predictions": [True],
+                "actual": [None], "seed": 42, "n_requested": None,
+                "classifier_model": JUDGE_OLLAMA_MODEL, "system_model": LLM_MODEL,
+                "prompt_style": "concise_qa",
+            }) + "\n", encoding="utf-8")
+
+            with patch.dict(sys.modules, {"ollama": ollama}), patch(
+                "src.core.llm_client.UnifiedLLMClient", return_value=fake_client
+            ), patch(
+                "src.evaluation.hallucination_evaluator.TABLES_DIR", Path(temp_dir)
+            ), patch(
+                "src.evaluation.hallucination_evaluator.HALLU_DIR", hallu_dir
+            ), patch("src.wandb_tracking.WANDB_MODE", "disabled"):
+                res = evaluator.evaluate(_RetrieverSystem(), num_samples=None, system_name="HCAD-RAG")
+
+            self.assertEqual(fake_client.chat.call_count, 0)
+            self.assertEqual(ollama.chat.call_count, 2)
+            overall = res["overall"]
+            self.assertEqual(overall["n"], 2)
+            self.assertEqual(overall["n_abstained"], 1)
+            self.assertEqual(overall["abstention_rate"], 0.5)
+            self.assertEqual(overall["n_grounded_answered"], 1)
+            self.assertEqual(overall["n_grounded_hallucinated"], 1)
+            self.assertEqual(overall["grounded_hallucination_rate"], 1.0)
+            self.assertEqual(overall["hallucination_rate"], 0.5)
+
+            written = [json.loads(l) for l in ckpt.read_text(encoding="utf-8").splitlines() if l.strip()]
+            self.assertEqual(written[-1].get("classifier_prompt_version"), 2)
+
 if __name__ == "__main__":
     unittest.main()

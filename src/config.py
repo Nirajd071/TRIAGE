@@ -89,6 +89,18 @@ def aniso_dim_weighting_enabled() -> bool:
     return os.environ.get("HCAD_ANISO_DIM_WEIGHTING", default) == "1"
 
 
+# Non-uniform (anisotropic) structured channel weights across (Entity, Relation, Modifier).
+# True uses (SCORE_WEIGHT_ENTITY, SCORE_WEIGHT_RELATION, SCORE_WEIGHT_MODIFIER);
+# False (HCAD_ANISO_CHANNEL_WEIGHTING=0, set by the hcad_no_aniso ablation)
+# falls back to uniform (1/3, 1/3, 1/3) isotropic channel weights.
+ANISO_CHANNEL_WEIGHTING = True
+
+
+def aniso_channel_weighting_enabled() -> bool:
+    default = "1" if ANISO_CHANNEL_WEIGHTING else "0"
+    return os.environ.get("HCAD_ANISO_CHANNEL_WEIGHTING", default) == "1"
+
+
 # Entity linking: exact (case-insensitive) PrimeKG name match first, then
 # SapBERT nearest neighbour above this cosine threshold.
 ENTITY_LINK_THRESHOLD = 0.65
@@ -483,7 +495,7 @@ VANILLA_SYSTEM_NAME = f"Vanilla Dense RAG (PubMedBERT + {_GEN_SHORT})"
 BM25_SYSTEM_NAME = f"BM25 Lexical RAG ({_GEN_SHORT})"
 HYBRID_SYSTEM_NAME = f"Hybrid BM25+Dense RAG ({_GEN_SHORT})"
 HCAD_SYSTEM_NAME = "HCAD-RAG (Full Proposed Architecture)"
-LLM_TEMPERATURE = 0.1
+LLM_TEMPERATURE = 0.0
 LLM_MAX_TOKENS = 1024
 ENABLE_FEW_SHOT = False  # zero-shot default; opt into few-shot explicitly
 FEW_SHOT_COUNT = 4  # consumed by PromptBuilder.build_mcq_prompt
@@ -612,8 +624,12 @@ ABLATION_ENV = {
     "hcad_no_gs": {"HCAD_ORTHO_STRENGTH": "0.0"},
     # The JEV decision gate is bypassed after the Heaviside filter.
     "hcad_no_gate": {"HCAD_DECISION_GATE": "0"},
-    # Uniform (isotropic) feature weights & static tensor instead of learned/block weights.
-    "hcad_no_aniso": {"HCAD_ANISO_DIM_WEIGHTING": "0", "HCAD_TENSOR_MODE": "static"},
+    # Uniform (isotropic) feature & channel weights and static tensor instead of anisotropic/learned weights.
+    "hcad_no_aniso": {
+        "HCAD_ANISO_DIM_WEIGHTING": "0",
+        "HCAD_ANISO_CHANNEL_WEIGHTING": "0",
+        "HCAD_TENSOR_MODE": "static",
+    },
 }
 
 

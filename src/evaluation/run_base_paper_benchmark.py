@@ -357,6 +357,7 @@ def _hcad_config_id() -> str:
     """
     from src.config import (
         LLM_MODEL,
+        LLM_TEMPERATURE,
         cross_encoder_weight,
         dense_anchor_k,
         dense_anchor_min,
@@ -382,6 +383,7 @@ def _hcad_config_id() -> str:
         f"|mask={int(presence_masking_enabled())}|rv={int(relation_vocab_enabled())}"
         f"|ortho={ortho_strength():g}|gate={int(decision_gate_enabled())}"
         f"|gmin={gate_min_relevance():g}|ce={cross_encoder_weight():g}"
+        f"|temp={LLM_TEMPERATURE:g}"
     )
 
 

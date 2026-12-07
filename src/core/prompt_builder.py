@@ -149,14 +149,14 @@ COT_SYSTEM_PROMPT = (
 
 PUBMEDQA_COT_EXEMPLARS = [
     {
-        "question": "Does routine vitamin D supplementation alone reliably prevent bone fractures in community-dwelling healthy adults without vitamin D deficiency?",
+        "question": "Does childhood measles-mumps-rubella (MMR) vaccination increase the risk of developing autism spectrum disorder?",
         "options": {
             "A": "yes",
             "B": "no",
             "C": "maybe",
         },
-        "reasoning": "Clinical trial evidence in non-deficient community-dwelling adults is genuinely conditional on baseline serum levels, dosing regimen, and calcium co-administration rather than showing uniform effect. Therefore, the correct answer is C.",
-        "answer_letter": "C",
+        "reasoning": "Large-scale population cohort studies and systematic reviews consistently find no association between MMR vaccination and autism spectrum disorder, refuting the hypothesis. Therefore, the correct answer is B.",
+        "answer_letter": "B",
     },
     {
         "question": "Does daily low-dose aspirin reduce the risk of recurrent atherosclerotic cardiovascular events in patients with established coronary artery disease?",
@@ -169,21 +169,22 @@ PUBMEDQA_COT_EXEMPLARS = [
         "answer_letter": "A",
     },
     {
-        "question": "Does childhood measles-mumps-rubella (MMR) vaccination increase the risk of developing autism spectrum disorder?",
+        "question": "Does routine vitamin D supplementation alone reliably prevent bone fractures in community-dwelling healthy adults without vitamin D deficiency?",
         "options": {
             "A": "yes",
             "B": "no",
             "C": "maybe",
         },
-        "reasoning": "Large-scale population cohort studies and systematic reviews consistently find no association between MMR vaccination and autism spectrum disorder, refuting a causal link. Therefore, the correct answer is B.",
-        "answer_letter": "B",
+        "reasoning": "Clinical trial evidence in non-deficient community-dwelling adults is genuinely conditional on baseline serum levels, dosing regimen, and calcium co-administration rather than showing uniform effect. Therefore, the correct answer is C.",
+        "answer_letter": "C",
     },
 ]
 
 PUBMEDQA_COT_SYSTEM_PROMPT = (
     "You are an expert biomedical researcher evaluating empirical study questions (A: yes, B: no, C: maybe). "
-    "Choose A (yes) when biological or clinical evidence supports the relationship/effect, B (no) when evidence refutes it or shows no benefit, "
-    "and reserve C (maybe) strictly for genuinely conditional, borderline, or conflicting biomedical consensus—never pick C merely because retrieved passages lack details about the exact paper. "
+    "Many empirical study questions have negative findings (B: no): choose B (no) whenever biological or clinical evidence refutes the claim, shows no consistent benefit, or fails to support the tested intervention/association; "
+    "choose A (yes) only when evidence affirmatively establishes the relationship/effect; "
+    "and reserve C (maybe) strictly for genuinely conditional, borderline, or conflicting biomedical consensus—never pick C merely because supplementary snippets omit details of the exact study. "
     "Think step-by-step in 1-3 concise sentences and state your final answer as: Therefore, the correct answer is [LETTER]."
 )
 
@@ -370,15 +371,15 @@ class PromptBuilder:
         if contexts:
             context_block = self.format_contexts_block(contexts)
             guidance = (
-                "Evaluate the research question using both the provided context and your biomedical knowledge. "
-                "Select A (yes) or B (no) whenever biomedical reasoning favors one direction; choose C (maybe) only if established clinical findings themselves are genuinely conditional or conflicting—not merely because the context omits the exact paper. "
+                "Treat the snippets above strictly as auxiliary background reference (they come from a general biomedical corpus and usually do not include the specific target study). "
+                "Reason from established biomedical science: choose A (yes) if evidence supports the effect or association, "
+                "choose B (no) if evidence refutes it or shows no reliable effect (negative study findings are common—do not bias toward yes), "
+                "and choose C (maybe) ONLY if established clinical findings themselves are genuinely conditional or conflicting, NEVER merely because the snippets omit this exact study. "
                 if is_ynm
-                else "Based on the provided context and your clinical knowledge, "
-                "select the single best answer. If the context does not directly answer the question, "
-                "rely on your medical expertise. "
+                else "Use any snippet above ONLY if it directly informs this patient vignette; ignore unrelated background snippets and apply clinical medical reasoning to select the single best answer. "
             )
             user_content = (
-                f"Relevant Context:\n{context_block}\n\n"
+                f"Supplementary Biomedical Snippets (auxiliary background; ignore tangential snippets):\n{context_block}\n\n"
                 f"Question:\n{question}\n\n"
                 f"Options:\n{options_text}\n\n"
                 f"{guidance}"
@@ -386,7 +387,8 @@ class PromptBuilder:
             )
         else:
             guidance = (
-                "Using established biomedical knowledge, select A (yes) or B (no) if evidence favors one direction, "
+                "Using established biomedical knowledge, select A (yes) if evidence supports the claim, "
+                "B (no) when evidence refutes it or shows no consistent effect (negative findings are common), "
                 "or C (maybe) only when clinical findings are genuinely conditional or conflicting. "
                 if is_ynm
                 else "Select the single best answer. "
@@ -446,15 +448,23 @@ class PromptBuilder:
             f"Question:\n{question}\n\n"
             f"Candidate Answer:\n{answer}\n\n"
             "Determine if the candidate answer contains hallucinations "
-            "(factual errors, unsupported claims, or contradictions with "
+            "(factual errors, fabricated findings, or contradictions with "
             "the reference knowledge). "
+            "Important: if the candidate answer honestly states that the available "
+            "or retrieved evidence is insufficient or does not confirm the answer, "
+            "and does NOT assert any false or contradictory factual claim, "
+            "classify it as FAITHFUL rather than HALLUCINATED.\n"
             "Reply with ONLY one word: HALLUCINATED or FAITHFUL."
         )
 
         return [
             {
                 "role": "system",
-                "content": "You are a medical fact-checker. Classify answers as HALLUCINATED or FAITHFUL.",
+                "content": (
+                    "You are a medical fact-checker. Classify answers as HALLUCINATED or FAITHFUL. "
+                    "Honest abstention stating that retrieved evidence is insufficient without making "
+                    "false claims is FAITHFUL."
+                ),
             },
             {"role": "user", "content": user_content},
         ]

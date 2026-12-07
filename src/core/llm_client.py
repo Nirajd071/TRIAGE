@@ -21,7 +21,7 @@ class UnifiedLLMClient:
         self,
         model: Optional[str] = None,
         provider: Optional[str] = None,
-        temperature: float = 0.1,
+        temperature: float = 0.0,
         max_tokens: int = 512,
         strict: bool = False,
         is_judge: Optional[bool] = None,

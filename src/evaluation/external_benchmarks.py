@@ -327,7 +327,7 @@ def _mirage_prompt_style(dataset_name: str, options: Optional[Dict[str, Any]] = 
     from src.core.prompt_builder import PromptBuilder
 
     if dataset_name == "PubMedQA" or PromptBuilder.is_yes_no_maybe_options(options):
-        return "mcq_cot_yesno_v2"
+        return "mcq_cot_yesno_v3"
     return "mcq_cot"
 
 

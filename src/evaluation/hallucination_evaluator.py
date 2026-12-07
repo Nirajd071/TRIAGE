@@ -24,6 +24,7 @@ CLI:  python -m src.evaluation.hallucination_evaluator --system hcad --n 200
 
 import json
 import logging
+import re
 import sys
 import time
 from pathlib import Path
@@ -49,11 +50,31 @@ logger = logging.getLogger(__name__)
 
 HALLU_DIR = RESULTS_DIR / "hallucination"
 LABELS = ("HALLUCINATED", "FAITHFUL")
+_SYSTEM_CLASSIFIER_PROMPT_VERSION = 2
+
+_ABSTENTION_RESPONSE_RE = re.compile(
+    r"\b(?:"
+    r"(?:does|do)\s+not\s+(?:provide|mention|contain|specify|state|establish|address|discuss|answer|confirm)"
+    r"|(?:retrieved\s+evidence|available\s+evidence|provided\s+context|evidence|knowledge\s+base)\s+(?:does|do)\s+not"
+    r"|cannot\s+(?:determine|confirm|establish|verify|conclude|answer)"
+    r"|insufficient\s+(?:evidence|information|data|context)"
+    r"|not\s+enough\s+(?:evidence|information|data|context)"
+    r"|no\s+(?:supporting|retrieved|direct|specific)?\s*(?:evidence|information|data)\s+(?:is|was|provided|available|found|met)"
+    r"|unable\s+to\s+(?:determine|confirm|establish|verify)"
+    r"|lacks?\s+(?:the\s+)?(?:evidence|information|details)"
+    r"|without\s+(?:the\s+)?(?:source|original)\s+abstract"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def is_abstention_response(text: str) -> bool:
+    """Return True when a generated answer honestly states insufficient evidence."""
+    return bool(isinstance(text, str) and text.strip() and _ABSTENTION_RESPONSE_RE.search(text))
 
 
 def parse_hallucination_label(text: str):
     """Map a classifier reply to True (hallucinated) / False / None (invalid)."""
-    import re
     words = re.findall(r"[A-Z]+", (text or "").upper())
     if words and words[0] in LABELS:
         return words[0] == "HALLUCINATED"
@@ -190,7 +211,10 @@ class HallucinationEvaluator:
         _uses_concise = eval_mode == "system_answers" and (_has_retrieve or _closed_concise)
 
         results_by_difficulty: dict[str, dict] = {
-            level: {"tp": 0, "fp": 0, "tn": 0, "fn": 0, "n_invalid": 0}
+            level: {
+                "tp": 0, "fp": 0, "tn": 0, "fn": 0, "n_invalid": 0,
+                "n_abstained": 0, "n_grounded_answered": 0, "n_grounded_hallucinated": 0,
+            }
             for level in self.DIFFICULTY_LEVELS + ["all"]
         }
         from src.config import safe_artifact_slug
@@ -207,7 +231,8 @@ class HallucinationEvaluator:
                 if (row.get("seed") == seed and row.get("n_requested") == num_samples
                         and row.get("classifier_model") == model_name
                         and (eval_mode != "system_answers"
-                             or row.get("system_model", LLM_MODEL) == LLM_MODEL)
+                             or (row.get("system_model", LLM_MODEL) == LLM_MODEL
+                                 and row.get("classifier_prompt_version") == _SYSTEM_CLASSIFIER_PROMPT_VERSION))
                         and (not _uses_concise or row.get("prompt_style") == "concise_qa")):
                     done[row["sample_index"]] = row
 
@@ -353,24 +378,37 @@ class HallucinationEvaluator:
 
         with open(ckpt_path, "a", encoding="utf-8") as ckpt:
             for sample_index, question, knowledge, gt_answer, hallu_answer, difficulty in parsed_items:
+                abstained = False
                 if sample_index in done:
                     row = done[sample_index]
+                    abstained = bool(
+                        row["abstained"]
+                        if "abstained" in row
+                        else is_abstention_response(generated_by_idx.get(sample_index, ""))
+                    )
                 elif eval_mode == "system_answers":
                     generated = generated_by_idx.get(sample_index, "")
+                    abstained = is_abstention_response(generated)
                     if not isinstance(generated, str) or not generated.strip() \
                             or generated.strip().startswith("[Error"):
                         predictions = [None]
                     else:
                         predictions = [classify(question, generated, knowledge, sample_index)]
                     row = {"sample_index": sample_index, "difficulty": difficulty,
-                           "predictions": predictions, "actual": [None]}
+                           "predictions": predictions, "actual": [None], "abstained": abstained}
                 else:
                     predictions = [classify(question, str(gt_answer), knowledge, sample_index),
                                    classify(question, str(hallu_answer), knowledge, sample_index)]
                     row = {"sample_index": sample_index, "difficulty": difficulty,
                            "predictions": predictions, "actual": [False, True]}
                 if sample_index not in done:
-                    extra = {"system_model": LLM_MODEL} if eval_mode == "system_answers" else {}
+                    extra = (
+                        {
+                            "system_model": LLM_MODEL,
+                            "classifier_prompt_version": _SYSTEM_CLASSIFIER_PROMPT_VERSION,
+                        }
+                        if eval_mode == "system_answers" else {}
+                    )
                     if _uses_concise:
                         extra["prompt_style"] = "concise_qa"
                     ckpt.write(json.dumps({**row, "seed": seed, "n_requested": num_samples,
@@ -385,6 +423,12 @@ class HallucinationEvaluator:
                         elif actual_hallu is None:
                             # system_answers: no gold label; tp = labelled hallucinated
                             counts["tp" if predicted_hallu else "tn"] += 1
+                            if abstained:
+                                counts["n_abstained"] += 1
+                            else:
+                                counts["n_grounded_answered"] += 1
+                                if predicted_hallu:
+                                    counts["n_grounded_hallucinated"] += 1
                         else:
                             if actual_hallu and predicted_hallu:
                                 counts["tp"] += 1
@@ -399,12 +443,22 @@ class HallucinationEvaluator:
         def _f1_from_counts(counts: dict) -> dict:
             if eval_mode == "system_answers":
                 n_valid = counts["tp"] + counts["tn"]
+                n_abst = counts["n_abstained"]
+                n_grounded = counts["n_grounded_answered"]
                 return {
                     "n": n_valid + counts["n_invalid"],
                     "n_hallucinated": counts["tp"],
                     "n_faithful": counts["tn"],
+                    "n_abstained": n_abst,
+                    "n_grounded_answered": n_grounded,
+                    "n_grounded_hallucinated": counts["n_grounded_hallucinated"],
                     "n_invalid": counts["n_invalid"],
                     "hallucination_rate": round(counts["tp"] / n_valid, 4) if n_valid else None,
+                    "abstention_rate": round(n_abst / n_valid, 4) if n_valid else None,
+                    "grounded_hallucination_rate": (
+                        round(counts["n_grounded_hallucinated"] / n_grounded, 4)
+                        if n_grounded else None
+                    ),
                 }
             tp, fp, fn = counts["tp"], counts["fp"], counts["fn"]
             prec = tp / (tp + fp) if (tp + fp) > 0 else 0.0

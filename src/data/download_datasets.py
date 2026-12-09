@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional, Sequence
 
 import requests
 from tqdm import tqdm
@@ -194,40 +195,154 @@ def download_medhallu(force: bool = False) -> Path:
     return out_dir
 
 
-def download_textbooks(force: bool = False, max_rows: Optional[int] = None) -> Path:
-    """Download pre-chunked USMLE textbooks (``MedRAG/textbooks``) for MIRAGE retrieval."""
+STATPEARLS_DATASET_CANDIDATES = (
+    "pankajrajdeo/statpearls",
+    "MilyaShams/MedRAG_statpearls",
+)
+PUBMED_UNLABELED_DATASET = "qiaojin/PubMedQA"
+
+
+def _write_hf_jsonl(
+    out_path: Path,
+    dataset_ids: Sequence[str],
+    format_row: Callable[[int, dict], Optional[dict]],
+    label: str,
+    config_name: Optional[str] = None,
+    split: str = "train",
+    force: bool = False,
+    max_rows: Optional[int] = None,
+) -> Path:
+    """Stream rows from the first available HF dataset into a JSONL chunk file."""
     PROCESSED_DATA_DIR.mkdir(parents=True, exist_ok=True)
-    out_path = PROCESSED_DATA_DIR / "textbook_chunks.jsonl"
     if out_path.exists() and out_path.stat().st_size > 0 and not force:
-        logger.info("MedRAG textbooks already cached at %s - skipping.", out_path)
+        logger.info("%s already cached at %s - skipping.", label, out_path)
         return out_path
 
     from datasets import load_dataset  # type: ignore[import-untyped]
 
-    logger.info("Downloading MedRAG/textbooks from HuggingFace (split=train)...")
-    ds = load_dataset("MedRAG/textbooks", split="train")
+    ds = None
+    last_exc: Optional[Exception] = None
+    for ds_id in dataset_ids:
+        try:
+            logger.info(
+                "Downloading %s (%s%s split=%s)...",
+                label,
+                ds_id,
+                f" config={config_name}" if config_name else "",
+                split,
+            )
+            ds = (
+                load_dataset(ds_id, config_name, split=split)
+                if config_name
+                else load_dataset(ds_id, split=split)
+            )
+            break
+        except Exception as exc:
+            last_exc = exc
+            logger.warning("%s candidate '%s' failed (%s); trying next.", label, ds_id, exc)
+    if ds is None:
+        raise RuntimeError(f"Failed to download {label} from {list(dataset_ids)}: {last_exc}") from last_exc
+
     total = len(ds) if max_rows is None else min(len(ds), max_rows)
     tmp_path = out_path.with_suffix(".jsonl.part")
     written = 0
     with open(tmp_path, "w", encoding="utf-8") as fout:
         for idx in range(total):
-            row = ds[idx]
-            text = (row.get("contents") or row.get("content") or "").strip()
-            if len(text) < 20:
+            rec = format_row(idx, ds[idx])
+            if not rec or len(str(rec.get("text") or "").strip()) < 20:
                 continue
-            title = str(row.get("title") or "textbook").strip()
-            rec = {
-                "doc_id": f"tb_{title}_{row.get('id', idx)}",
-                "chunk_id": idx,
-                "title": title,
-                "source": "textbooks",
-                "text": text,
-            }
             fout.write(json.dumps(rec, ensure_ascii=False) + "\n")
             written += 1
     tmp_path.replace(out_path)
-    logger.info("MedRAG textbooks saved: %d chunks -> %s", written, out_path)
+    logger.info("%s saved: %d chunks -> %s", label, written, out_path)
     return out_path
+
+
+def download_textbooks(force: bool = False, max_rows: Optional[int] = None) -> Path:
+    """Download pre-chunked USMLE textbooks (``MedRAG/textbooks``) for MIRAGE retrieval."""
+    def _fmt(idx: int, row: dict) -> Optional[dict]:
+        text = (row.get("contents") or row.get("content") or "").strip()
+        if len(text) < 20:
+            return None
+        title = str(row.get("title") or "textbook").strip()
+        return {
+            "doc_id": f"tb_{title}_{row.get('id', idx)}",
+            "chunk_id": idx,
+            "title": title,
+            "source": "textbooks",
+            "text": text,
+        }
+
+    return _write_hf_jsonl(
+        PROCESSED_DATA_DIR / "textbook_chunks.jsonl",
+        ("MedRAG/textbooks",),
+        _fmt,
+        label="MedRAG textbooks",
+        force=force,
+        max_rows=max_rows,
+    )
+
+
+def download_statpearls(force: bool = False, max_rows: Optional[int] = None) -> Path:
+    """Download MedRAG StatPearls clinical reference chunks for MIRAGE/MedQA."""
+    if max_rows is None:
+        env_max = os.environ.get("STATPEARLS_MAX_ROWS", "").strip()
+        max_rows = int(env_max) if env_max.isdigit() and int(env_max) > 0 else None
+
+    def _fmt(idx: int, row: dict) -> Optional[dict]:
+        text = (row.get("contents") or row.get("content") or row.get("text") or "").strip()
+        if len(text) < 20:
+            return None
+        title = str(row.get("title") or "statpearls").strip()
+        raw_id = str(row.get("id", idx)).replace("\\", "_")
+        return {
+            "doc_id": f"sp_{raw_id}",
+            "chunk_id": idx,
+            "title": title,
+            "source": "statpearls",
+            "text": text,
+        }
+
+    return _write_hf_jsonl(
+        PROCESSED_DATA_DIR / "statpearls_chunks.jsonl",
+        STATPEARLS_DATASET_CANDIDATES,
+        _fmt,
+        label="StatPearls clinical chunks",
+        force=force,
+        max_rows=max_rows,
+    )
+
+
+def download_pubmed_unlabeled(force: bool = False, max_rows: Optional[int] = None) -> Path:
+    """Download context-only abstracts from PubMedQA ``pqa_unlabeled`` (zero benchmark overlap/labels)."""
+    if max_rows is None:
+        env_max = os.environ.get("PUBMED_UNLABELED_MAX_ROWS", "").strip()
+        max_rows = int(env_max) if env_max.isdigit() and int(env_max) > 0 else None
+
+    def _fmt(idx: int, row: dict) -> Optional[dict]:
+        ctx_obj = row.get("context") or {}
+        contexts = ctx_obj.get("contexts") if isinstance(ctx_obj, dict) else []
+        text = " ".join(str(c).strip() for c in (contexts or []) if str(c).strip())
+        if len(text) < 20:
+            return None
+        pubid = row.get("pubid", idx)
+        return {
+            "doc_id": f"pqa_u_{pubid}",
+            "chunk_id": idx,
+            "title": f"PubMed {pubid}",
+            "source": "pubmed",
+            "text": text,
+        }
+
+    return _write_hf_jsonl(
+        PROCESSED_DATA_DIR / "pubmed_unlabeled_chunks.jsonl",
+        (PUBMED_UNLABELED_DATASET,),
+        _fmt,
+        label="PubMed unlabeled abstracts",
+        config_name="pqa_unlabeled",
+        force=force,
+        max_rows=max_rows,
+    )
 
 
 # Orchestrator
@@ -236,6 +351,8 @@ def download_all(
     force: bool = False,
     only: Optional[str] = None,
     include_textbooks: bool = False,
+    include_statpearls: bool = False,
+    include_pubmed_unlabeled: bool = False,
 ) -> dict[str, Path]:
     """Download all (or a specific) dataset."""
     from src.data.download_pmc import download_pmc as _download_pmc
@@ -244,11 +361,16 @@ def download_all(
         "medhallu": download_medhallu,
         "pmc": _download_pmc,
     }
-    if include_textbooks or (only and only.lower() == "textbooks"):
+    only_key = only.lower() if only else None
+    if include_textbooks or only_key == "textbooks":
         downloaders["textbooks"] = download_textbooks
+    if include_statpearls or only_key == "statpearls":
+        downloaders["statpearls"] = download_statpearls
+    if include_pubmed_unlabeled or only_key in ("pubmed", "pubmed_unlabeled"):
+        downloaders["pubmed_unlabeled"] = download_pubmed_unlabeled
 
     if only is not None:
-        key = only.lower()
+        key = "pubmed_unlabeled" if only_key == "pubmed" else only_key
         if key not in downloaders:
             raise ValueError(
                 f"Unknown dataset '{only}'. Choose from {list(downloaders)}."
@@ -282,7 +404,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--only",
-        choices=["primekg", "medhallu", "pmc", "textbooks"],
+        choices=["primekg", "medhallu", "pmc", "textbooks", "statpearls", "pubmed_unlabeled"],
         default=None,
         help="Download only the specified dataset.",
     )
@@ -296,12 +418,32 @@ if __name__ == "__main__":
         action="store_true",
         help="Also download MedRAG/textbooks (~126k USMLE textbook chunks).",
     )
+    parser.add_argument(
+        "--include-statpearls",
+        action="store_true",
+        help="Also download StatPearls clinical reference chunks (~328k chunks).",
+    )
+    parser.add_argument(
+        "--include-pubmed-abstracts",
+        action="store_true",
+        help="Also download context-only PubMed abstracts (pqa_unlabeled, zero labels).",
+    )
+    parser.add_argument(
+        "--include-mirage-corpus",
+        action="store_true",
+        help="Enable textbooks + StatPearls + unlabeled PubMed abstracts together.",
+    )
     args = parser.parse_args()
 
+    inc_tb = args.include_textbooks or args.include_mirage_corpus
+    inc_sp = args.include_statpearls or args.include_mirage_corpus
+    inc_pm = args.include_pubmed_abstracts or args.include_mirage_corpus
     paths = download_all(
         force=args.force,
         only=args.only,
-        include_textbooks=args.include_textbooks,
+        include_textbooks=inc_tb,
+        include_statpearls=inc_sp,
+        include_pubmed_unlabeled=inc_pm,
     )
     for dataset_name, path in paths.items():
         print(f"  {dataset_name}: {path}")

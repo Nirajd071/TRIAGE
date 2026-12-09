@@ -333,6 +333,7 @@ def _mirage_prompt_style(dataset_name: str, options: Optional[Dict[str, Any]] = 
 
 def _load_mirage_samples(n_per_dataset: int = 50) -> List[Dict[str, Any]]:
     from datasets import load_dataset
+    from src.core.prompt_builder import PromptBuilder
 
     items: List[Dict[str, Any]] = []
     medqa = load_dataset("GBaker/MedQA-USMLE-4-options", split="test")
@@ -345,6 +346,9 @@ def _load_mirage_samples(n_per_dataset: int = 50) -> List[Dict[str, Any]]:
             "dataset": "MedQA-USMLE",
             "question": f"{row['question']}\n\nOptions:\n{opt_str}\nAnswer with the single option letter (A, B, C, or D).",
             "retrieval_query": row["question"],
+            "retrieval_context_query": PromptBuilder.build_mcq_retrieval_query(
+                row["question"], dict(opts)
+            ),
             "options": dict(opts),
             "gold_letter": str(row["answer_idx"]).strip().upper(),
         })
@@ -354,6 +358,7 @@ def _load_mirage_samples(n_per_dataset: int = 50) -> List[Dict[str, Any]]:
     for idx in _sample_indices(len(pqa), n_per_dataset):
         row = pqa[idx]
         gold = label_map.get(str(row["final_decision"]).strip().lower(), "C")
+        opts = {"A": "yes", "B": "no", "C": "maybe"}
         items.append({
             "id": f"pubmedqa_{idx}",
             "dataset": "PubMedQA",
@@ -362,7 +367,10 @@ def _load_mirage_samples(n_per_dataset: int = 50) -> List[Dict[str, Any]]:
                 "Answer with the single option letter (A, B, or C)."
             ),
             "retrieval_query": row["question"],
-            "options": {"A": "yes", "B": "no", "C": "maybe"},
+            "retrieval_context_query": PromptBuilder.build_mcq_retrieval_query(
+                row["question"], opts
+            ),
+            "options": opts,
             "gold_letter": gold,
         })
     return items
@@ -417,7 +425,8 @@ def run_mirage_benchmark(
                     and rec.get("model", LLM_MODEL) == LLM_MODEL
                     and rec.get("n_per_dataset", n_per_dataset) == n_per_dataset
                     and rec.get("hcad_config_id", cfg_id) == cfg_id
-                    and rec.get("prompt_style") == expected_style):
+                    and rec.get("prompt_style") == expected_style
+                    and rec.get("retrieval_style") == "option_aware_v2"):
                 completed[rec_id] = rec
             else:
                 stale_count += 1
@@ -432,10 +441,15 @@ def run_mirage_benchmark(
             if sample["id"] in completed:
                 continue
             per_arm: Dict[str, Any] = {}
+            ret_query = sample.get("retrieval_context_query") or (
+                prompt_builder.build_mcq_retrieval_query(
+                    sample["retrieval_query"], sample.get("options")
+                )
+            )
             for arm_id in arms:
                 arm = built[arm_id]
                 with _env_overrides(arm.env):
-                    contexts = arm.retrieve(sample["retrieval_query"]) if arm.retrieve else []
+                    contexts = arm.retrieve(ret_query) if arm.retrieve else []
                     if sample.get("options"):
                         msgs = prompt_builder.build_mcq_prompt(
                             sample["retrieval_query"],
@@ -465,6 +479,7 @@ def run_mirage_benchmark(
                 "n_per_dataset": n_per_dataset,
                 "hcad_config_id": cfg_id,
                 "prompt_style": _mirage_prompt_style(sample["dataset"], sample.get("options")),
+                "retrieval_style": "option_aware_v2",
                 "results": per_arm,
             }
             completed[sample["id"]] = rec

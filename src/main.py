@@ -15,6 +15,16 @@ logger = logging.getLogger("triage")
 
 from src.wandb_tracking import tracked_run
 
+def _source_in_collection(col, source_tag: str) -> bool:
+    """Return True only when an actual ChromaDB collection already contains *source_tag*."""
+    try:
+        res = col.get(where={"source": source_tag}, limit=1)
+        ids = res.get("ids") if isinstance(res, dict) else None
+        return isinstance(ids, list) and len(ids) > 0
+    except Exception:
+        return False
+
+
 def cmd_prepare(args):
     """Download datasets, prepare text chunks, build knowledge graph + SapBERT index, create vector store."""
     import time
@@ -23,38 +33,85 @@ def cmd_prepare(args):
     from src.data.build_vector_store import build_vector_store, ingest_clinical_chunks
 
     start = time.time()
+    include_mirage = bool(
+        getattr(args, "include_mirage_corpus", False)
+        or os.getenv("HCAD_INCLUDE_MIRAGE_CORPUS", "0") == "1"
+    )
     include_textbooks = bool(
         getattr(args, "include_textbooks", False)
+        or include_mirage
         or os.getenv("HCAD_INCLUDE_TEXTBOOKS", "0") == "1"
     )
+    include_statpearls = bool(
+        getattr(args, "include_statpearls", False)
+        or include_mirage
+        or os.getenv("HCAD_INCLUDE_STATPEARLS", "0") == "1"
+    )
+    include_pubmed_unlabeled = bool(
+        getattr(args, "include_pubmed_abstracts", False)
+        or include_mirage
+        or os.getenv("HCAD_INCLUDE_PUBMED_ABSTRACTS", "0") == "1"
+    )
+    from src.config import PROJECT_ROOT as CFG_ROOT, PROCESSED_DATA_DIR, VECTORDB_DIR, BM25_INDEX_PATH
 
-    # ── Step 1: Download all raw datasets ──────────────────────────
+    chroma_exists = (VECTORDB_DIR / "chroma.sqlite3").exists()
+    any_extra_corpus = include_textbooks or include_statpearls or include_pubmed_unlabeled
+    reusing_store = chroma_exists and not getattr(args, "rebuild", False) and any_extra_corpus
+    existing_col = None
+    if reusing_store:
+        from src.data.build_vector_store import load_vector_store
+        existing_col = load_vector_store()
+
+    # ── Step 1: Download raw datasets ──────────────────────────────
     print("\n" + "=" * 60)
-    print("Step 1/5: Downloading datasets (PrimeKG, MedHallu, PMC)...")
+    print("Step 1/5: Downloading datasets (PrimeKG, MedHallu, PMC, clinical corpora)...")
     print("=" * 60)
-    dl_kwargs = {"include_textbooks": True} if include_textbooks else {}
-    paths = download_all(**dl_kwargs)
-    if "primekg" not in paths:
-        # PrimeKG is the substrate - nothing downstream works without it.
-        raise RuntimeError("Dataset preparation incomplete - PrimeKG download failed")
-    if "medhallu" not in paths:
-        # MedHallu is only needed by the hallucination evaluator, not by the
-        # base-paper benchmark - a failure here must not block prepare.
-        logger.warning(
-            "MedHallu unavailable - hallucination evaluation will not run "
-            "until it downloads. Continuing."
-        )
-    if "pmc" not in paths:
-        logger.warning(
-            "PMC articles unavailable - the vector store will contain PrimeKG "
-            "triples only (no clinical prose chunks). Continuing."
-        )
+    if (
+        reusing_store
+        and (include_statpearls or include_pubmed_unlabeled)
+        and (PROCESSED_DATA_DIR / "primekg_graph.gpickle").exists()
+        and _source_in_collection(existing_col, "pmc")
+    ):
+        # Restored store already holds PrimeKG + PMC; fetch only missing clinical corpora + MedHallu.
+        paths = {}
+        medhallu_labeled = CFG_ROOT / "data" / "raw" / "medhallu" / "pqa_labeled" / "train.json"
+        if not medhallu_labeled.exists():
+            paths.update(download_all(only="medhallu"))
+        if include_textbooks and not _source_in_collection(existing_col, "textbooks"):
+            paths.update(download_all(only="textbooks"))
+        if include_statpearls and not _source_in_collection(existing_col, "statpearls"):
+            paths.update(download_all(only="statpearls"))
+        if include_pubmed_unlabeled and not _source_in_collection(existing_col, "pubmed"):
+            paths.update(download_all(only="pubmed_unlabeled"))
+    else:
+        dl_kwargs = {}
+        if include_textbooks:
+            dl_kwargs["include_textbooks"] = True
+        if include_statpearls:
+            dl_kwargs["include_statpearls"] = True
+        if include_pubmed_unlabeled:
+            dl_kwargs["include_pubmed_unlabeled"] = True
+        paths = download_all(**dl_kwargs)
+        if "primekg" not in paths:
+            # PrimeKG is the substrate - nothing downstream works without it.
+            raise RuntimeError("Dataset preparation incomplete - PrimeKG download failed")
+        if "medhallu" not in paths:
+            # MedHallu is only needed by the hallucination evaluator, not by the
+            # base-paper benchmark - a failure here must not block prepare.
+            logger.warning(
+                "MedHallu unavailable - hallucination evaluation will not run "
+                "until it downloads. Continuing."
+            )
+        if "pmc" not in paths:
+            logger.warning(
+                "PMC articles unavailable - the vector store will contain PrimeKG "
+                "triples only (no clinical prose chunks). Continuing."
+            )
 
     # ── Step 2: Prepare PMC clinical text chunks ───────────────────
     print("\n" + "=" * 60)
     print("Step 2/5: Preparing PMC clinical text chunks...")
     print("=" * 60)
-    from src.config import PROJECT_ROOT as CFG_ROOT, PROCESSED_DATA_DIR, VECTORDB_DIR, BM25_INDEX_PATH
     chunks_path = CFG_ROOT / "data" / "processed" / "chunks.jsonl"
     if chunks_path.exists():
         print(f"  Chunks already exist at {chunks_path} - skipping.")
@@ -104,11 +161,9 @@ def cmd_prepare(args):
         'disease_phenotype_positive', 'disease_phenotype_negative',
         'drug_effect', 'disease_disease', 'drug_protein', 'disease_protein',
     }
-    chroma_exists = (VECTORDB_DIR / "chroma.sqlite3").exists()
-    if include_textbooks and chroma_exists and not getattr(args, "rebuild", False):
-        from src.data.build_vector_store import load_vector_store
-        col = load_vector_store()
-        print(f"  Reusing existing ChromaDB collection ({col.count():,} docs); appending textbooks...")
+    if reusing_store:
+        col = existing_col
+        print(f"  Reusing existing ChromaDB collection ({col.count():,} docs); appending missing clinical corpora...")
     else:
         col = build_vector_store(
             max_rows=args.max_rows,
@@ -121,12 +176,27 @@ def cmd_prepare(args):
 
     # Ingest clinical text chunks
     vbatch = int(os.getenv("VECTOR_BATCH", "512"))
-    n_chunks = ingest_clinical_chunks(collection=col, batch_size=vbatch)
-    print(f"  Clinical text chunks added: {n_chunks:,}")
-    if include_textbooks:
-        tb_path = PROCESSED_DATA_DIR / "textbook_chunks.jsonl"
-        n_tb = ingest_clinical_chunks(collection=col, chunks_path=tb_path, batch_size=vbatch, source_tag="textbooks")
-        print(f"  MedRAG textbook chunks added: {n_tb:,}")
+    if reusing_store and _source_in_collection(col, "pmc"):
+        print("  PMC chunks already in ChromaDB - skipping.")
+    else:
+        n_chunks = ingest_clinical_chunks(collection=col, batch_size=vbatch)
+        print(f"  Clinical text chunks added: {n_chunks:,}")
+
+    extra_corpora = [
+        (include_textbooks, PROCESSED_DATA_DIR / "textbook_chunks.jsonl", "textbooks", "MedRAG textbook"),
+        (include_statpearls, PROCESSED_DATA_DIR / "statpearls_chunks.jsonl", "statpearls", "StatPearls"),
+        (include_pubmed_unlabeled, PROCESSED_DATA_DIR / "pubmed_unlabeled_chunks.jsonl", "pubmed", "PubMed abstract"),
+    ]
+    for enabled, chunk_file, src_tag, label in extra_corpora:
+        if not enabled:
+            continue
+        if reusing_store and _source_in_collection(col, src_tag):
+            print(f"  {label} chunks already in ChromaDB - skipping.")
+            continue
+        n_added = ingest_clinical_chunks(
+            collection=col, chunks_path=chunk_file, batch_size=vbatch, source_tag=src_tag
+        )
+        print(f"  {label} chunks added: {n_added:,}")
     if BM25_INDEX_PATH.exists():
         BM25_INDEX_PATH.unlink()
     print(f"  Total vector store size: {col.count():,} documents")
@@ -208,6 +278,12 @@ Examples:
     p_prep.add_argument("--rebuild", action="store_true", help="Force rebuild even if files exist")
     p_prep.add_argument("--include-textbooks", action="store_true",
                         help="Download & ingest MedRAG/textbooks (~126k USMLE textbook chunks for MIRAGE)")
+    p_prep.add_argument("--include-statpearls", action="store_true",
+                        help="Download & ingest StatPearls clinical reference chunks (~328k chunks)")
+    p_prep.add_argument("--include-pubmed-abstracts", action="store_true",
+                        help="Download & ingest context-only PubMed abstracts (pqa_unlabeled, zero labels)")
+    p_prep.add_argument("--include-mirage-corpus", action="store_true",
+                        help="Enable textbooks + StatPearls + unlabeled PubMed abstracts together")
     p_prep.add_argument("--max-rows", type=int, default=None,
                         dest="max_rows",
                         help="Limit PrimeKG edges for quick testing (e.g. 50000)")

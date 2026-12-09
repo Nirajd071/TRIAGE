@@ -270,6 +270,14 @@ def search_similar(
         )
     return output
 
+_SOURCE_ID_PREFIX = {
+    "textbooks": "tb",
+    "statpearls": "sp",
+    "pubmed": "pm",
+    "pubmed_abstracts": "pm",
+}
+
+
 def ingest_clinical_chunks(
     collection: Optional[chromadb.Collection] = None,
     chunks_path: Optional[Path] = None,
@@ -318,7 +326,7 @@ def ingest_clinical_chunks(
             if not isinstance(chunk_id, (int, float)):
                 chunk_id = line_num  # non-numeric chunk_id crashed ingestion
             src_name = str(chunk.get("source") or source_tag or "pmc")
-            id_prefix = "tb" if src_name == "textbooks" else "pmc"
+            id_prefix = _SOURCE_ID_PREFIX.get(src_name, "pmc")
 
             texts.append(text)
             ids.append(f"{id_prefix}_{doc_id.replace('/', '_')}_{int(chunk_id)}")

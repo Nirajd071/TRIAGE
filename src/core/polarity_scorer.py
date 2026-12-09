@@ -211,8 +211,13 @@ def polarity_adjustments(
 
     adj = np.zeros(n, dtype=np.float32)
     q_pol = classify_clinical_polarity(query)
-    excl_terms = extract_exclusion_terms(query)
-    q_short = len((query or "").split()) <= _SHORT_CLAIM_MAX_WORDS
+    vignette_full_store = n > 10 and len((query or "").split()) > 40
+    excl_terms = [] if vignette_full_store else extract_exclusion_terms(query)
+    q_short = (
+        False
+        if vignette_full_store
+        else len((query or "").split()) <= _SHORT_CLAIM_MAX_WORDS
+    )
     q_neg = has_general_negation(query)
     q_aff_toks, q_neg_toks = _clause_focus_tokens(query) if q_short else (set(), set())
 

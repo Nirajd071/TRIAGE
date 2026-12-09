@@ -37,6 +37,7 @@ from src.config import (
     map_relation_text,
     polarity_scoring_enabled,
     presence_masking_enabled,
+    sparse_candidates,
 )
 from src.data.triple_text import canonical_direction, triple_to_sentence
 
@@ -97,6 +98,7 @@ class HCADRetriever:
         enable_decision_gate: bool = True,
         enable_aniso: bool = True,
         enable_hypergraph: bool = True,
+        bm25_index: Optional[object] = None,
     ):
         self._graph = graph
         self._collection = collection
@@ -107,6 +109,7 @@ class HCADRetriever:
         self.enable_decision_gate = enable_decision_gate
         self.enable_aniso = enable_aniso
         self.enable_hypergraph = enable_hypergraph
+        self._bm25_index: Any = bm25_index
 
         self._ner: Optional[object] = None
         self._relation_extractor: Optional[object] = None
@@ -140,6 +143,70 @@ class HCADRetriever:
         logger.warning("Vector store retrieval failed: %s", exc)
         if self.fail_on_vector_error:
             raise RuntimeError("Vector store retrieval failed during benchmark retrieval.") from exc
+
+    def _get_bm25_index(self):
+        """Lazily build and cache a global BM25 index over the Chroma collection.
+
+        Returns None when sparse candidate injection is disabled or when the
+        backing collection is a lightweight mock without count/get methods.
+        """
+        if self._bm25_index is False or sparse_candidates() <= 0:
+            return None
+        if self._bm25_index is not None:
+            return self._bm25_index
+        col = getattr(self, "collection", None)
+        if col is None or not (
+            callable(getattr(col, "count", None)) and callable(getattr(col, "get", None))
+        ):
+            self._bm25_index = False
+            return None
+        try:
+            if int(col.count()) <= 0:
+                self._bm25_index = False
+                return None
+            from src.baselines.sparse_retrievers import BM25Index
+
+            self._bm25_index = BM25Index.from_collection(col)
+            return self._bm25_index
+        except Exception as exc:
+            logger.debug("Global BM25 index unavailable (%s); skipping sparse channel.", exc)
+            self._bm25_index = False
+            return None
+
+    def _orient_corpus_candidate(
+        self,
+        doc: str,
+        meta: Optional[dict],
+        score: float,
+        set_dense: bool = True,
+    ) -> dict:
+        """Build a corpus candidate dict and normalize reversed PrimeKG triples."""
+        meta_copy = dict(meta) if meta else {}
+        cand: dict[str, Any] = {
+            "document": doc,
+            "metadata": meta_copy,
+            "score": float(score),
+            "source": "vector",
+        }
+        rel = meta_copy.get("relation") or ""
+        if rel and meta_copy.get("head_name") and meta_copy.get("tail_name"):
+            oriented = self._kg_candidate(
+                meta_copy["head_name"],
+                meta_copy.get("head_type", ""),
+                rel,
+                meta_copy["tail_name"],
+                meta_copy.get("tail_type", ""),
+                cand["score"],
+                "vector",
+                meta_copy.get("display_relation"),
+            )
+            if oriented["document"] != doc:
+                # Reversed PrimeKG copy was re-rendered; omit dense_score so
+                # _dense_similarities re-encodes cosine on canonical text.
+                return oriented
+        if set_dense:
+            cand["dense_score"] = cand["score"]
+        return cand
 
     def _get_cross_encoder(self):
         """Lazily load MedCPTCrossEncoder for candidate reranking, or None if disabled/unavailable."""
@@ -418,8 +485,21 @@ class HCADRetriever:
         seen_docs: set = set()
         self._last_query_embedding = None
 
-        # -- 1. dense channel ------------------------------------------------
-        vector_cands: list[dict] = []
+        # -- 1. dense + global sparse corpus channels -----------------------
+        chroma_prose: list[dict] = []
+        chroma_other: list[dict] = []
+        sparse_prose: list[dict] = []
+        sparse_other: list[dict] = []
+
+        def _append_corpus_candidate(cand: dict, prose_bucket: list[dict], other_bucket: list[dict]) -> None:
+            if not cand.get("document") or cand["document"] in seen_docs:
+                return
+            seen_docs.add(cand["document"])
+            if (cand.get("metadata") or {}).get("doc_type") == "clinical_text":
+                prose_bucket.append(cand)
+            else:
+                other_bucket.append(cand)
+
         try:
             from src.config import resolve_embed_device
             device = resolve_embed_device()
@@ -437,49 +517,25 @@ class HCADRetriever:
                 [query], convert_to_numpy=True, normalize_embeddings=True
             ), dtype=np.float32)
             self._last_query_embedding = q_vec[0]
+
             def _ingest_chroma_results(results_dict: dict) -> None:
                 documents = (results_dict.get("documents") or [[]])[0] or []
                 metadatas = (results_dict.get("metadatas") or [[]])[0] or []
                 distances = (results_dict.get("distances") or [[]])[0] or []
                 for i, doc in enumerate(documents):
-                    meta = dict(metadatas[i]) if i < len(metadatas) and metadatas[i] else {}
-                    cand = {
-                        "document": doc,
-                        "metadata": meta,
-                        "score": 1.0 - distances[i] if i < len(distances) else 0.0,
-                        "source": "vector",
-                    }
-                    rel = meta.get("relation") or ""
-                    if rel and meta.get("head_name") and meta.get("tail_name"):
-                        oriented = self._kg_candidate(
-                            meta["head_name"], meta.get("head_type", ""), rel,
-                            meta["tail_name"], meta.get("tail_type", ""),
-                            cand["score"], "vector", meta.get("display_relation"),
-                        )
-                        if oriented["document"] != doc:
-                            # reversed PrimeKG copy: re-rendered, so its stored
-                            # similarity no longer describes this text
-                            cand = oriented
-                        else:
-                            cand["dense_score"] = cand["score"]
-                    else:
-                        cand["dense_score"] = cand["score"]
-                    if cand["document"] not in seen_docs:
-                        vector_cands.append(cand)
-                        seen_docs.add(cand["document"])
+                    meta = metadatas[i] if i < len(metadatas) and metadatas[i] else {}
+                    score = 1.0 - distances[i] if i < len(distances) else 0.0
+                    cand = self._orient_corpus_candidate(doc, meta, score, set_dense=True)
+                    _append_corpus_candidate(cand, chroma_prose, chroma_other)
 
             results = self.collection.query(
                 query_embeddings=q_vec.tolist(), n_results=n_vector
             )
             _ingest_chroma_results(results)
 
-            # Ensure clinical prose chunks (PMC / textbooks) aren't drowned out
-            # by PrimeKG triples in the unified Chroma collection.
-            prose_count = sum(
-                1 for c in vector_cands
-                if (c.get("metadata") or {}).get("doc_type") == "clinical_text"
-            )
-            if prose_count < 2 and n_vector >= 5:
+            # Ensure clinical prose chunks (PMC / StatPearls / textbooks) aren't
+            # drowned out by PrimeKG triples in the unified Chroma collection.
+            if len(chroma_prose) < 2 and n_vector >= 5:
                 try:
                     prose_results = self.collection.query(
                         query_embeddings=q_vec.tolist(),
@@ -491,6 +547,28 @@ class HCADRetriever:
                     logger.debug("Prose-filtered vector query skipped: %s", prose_exc)
         except Exception as e:
             self._handle_vector_error(e)
+
+        n_sparse = sparse_candidates()
+        if n_sparse > 0:
+            bm25_idx = self._get_bm25_index()
+            if bm25_idx is not None:
+                try:
+                    raw_hits = bm25_idx.search(query, top_k=n_sparse)
+                    max_bm25 = max((float(h.get("score", 0.0)) for h in raw_hits), default=0.0)
+                    for hit in raw_hits:
+                        b_score = float(hit.get("score", 0.0))
+                        doc = hit.get("text") or ""
+                        if b_score <= 0.0 or not doc:
+                            continue
+                        norm_score = min(1.0, b_score / max_bm25) if max_bm25 > 0.0 else 0.0
+                        cand = self._orient_corpus_candidate(
+                            doc, hit.get("metadata"), norm_score, set_dense=False
+                        )
+                        _append_corpus_candidate(cand, sparse_prose, sparse_other)
+                except Exception as exc:
+                    logger.debug("Global BM25 candidate lookup skipped: %s", exc)
+
+        vector_cands = chroma_prose + sparse_prose + chroma_other + sparse_other
 
         if not self.enable_hypergraph:
             return vector_cands
@@ -648,12 +726,15 @@ class HCADRetriever:
         dense,
         phi_scores,
         pol_adj=None,
+        query: str = "",
     ) -> list[dict]:
         """Top-K candidates by full-text cosine that clear the anchor floor.
 
         Only dense-channel (vector) hits without a polarity conflict qualify;
         anchors keep their hybrid score as phi_final and are flagged so the
         decision gate does not re-reject them for the structural missing-channel prior.
+        For long unstructured clinical vignettes (> 40 words), reserve up to 3
+        narrative clinical_text anchors so KG triples never crowd out clinical guidance.
         """
         k_anchor = dense_anchor_k()
         if k_anchor <= 0 or dense is None or len(candidates) == 0:
@@ -664,6 +745,7 @@ class HCADRetriever:
         floor = dense_anchor_min()
         order = np.argsort(-dense, kind="stable")
         anchors: list[dict] = []
+        selected_docs: set[str] = set()
         for i in order:
             idx = int(i)
             if len(anchors) >= k_anchor or dense[idx] < floor:
@@ -674,6 +756,7 @@ class HCADRetriever:
             if cand.get("source") != "vector" or not cand.get("document"):
                 continue
             anchors.append({**cand, "phi_final": float(phi_scores[idx]), "anchor": True})
+            selected_docs.add(cand["document"])
         if (
             k_anchor >= 2
             and len(anchors) == k_anchor
@@ -691,8 +774,33 @@ class HCADRetriever:
                     and cand.get("document")
                     and (cand.get("metadata") or {}).get("doc_type") == "clinical_text"
                 ):
+                    selected_docs.discard(anchors[-1].get("document", ""))
                     anchors[-1] = {**cand, "phi_final": float(phi_scores[idx]), "anchor": True}
+                    selected_docs.add(cand["document"])
                     break
+        # On long unstructured clinical vignettes (all frozen KG questions are <= 40 words),
+        # preserve up to 3 clinical_text prose anchors alongside the top structured anchor.
+        if len(query.split()) > 40:
+            vignette_cap = max(k_anchor, 3)
+            prose_floor = min(floor, 0.50)
+            for i in order:
+                if len(anchors) >= vignette_cap:
+                    break
+                idx = int(i)
+                if dense[idx] < prose_floor:
+                    break
+                if pol_adj is not None and float(pol_adj[idx]) < 0.0:
+                    continue
+                cand = candidates[idx]
+                doc = cand.get("document") or ""
+                if (
+                    cand.get("source") == "vector"
+                    and doc
+                    and doc not in selected_docs
+                    and (cand.get("metadata") or {}).get("doc_type") == "clinical_text"
+                ):
+                    anchors.append({**cand, "phi_final": float(phi_scores[idx]), "anchor": True})
+                    selected_docs.add(doc)
         return anchors
 
     def _dense_similarities(self, query: str, candidates: list[dict]) -> np.ndarray:
@@ -914,7 +1022,8 @@ class HCADRetriever:
 
             dense = self._dense_similarities(query, candidates)
             w_lex = lex_weight()
-            excl_terms = extract_exclusion_terms(query)
+            vignette_full_store = len(candidates) > 10 and len((query or "").split()) > 40
+            excl_terms = [] if vignette_full_store else extract_exclusion_terms(query)
             if excl_terms or (len(candidates) <= 10 and has_general_negation(query)):
                 # Never give BM25 credit for excluded terms or swap-negation pairs
                 bm25_q = strip_exclusion_terms(query, excl_terms) if excl_terms else ""
@@ -1015,7 +1124,7 @@ class HCADRetriever:
         # are always part of the evidence; the structure-ranked survivors
         # complement them. Anchors keep their hybrid-score position; the
         # decision gate guarantees them a slot and budget.
-        anchors = self._dense_anchors(candidates, dense, phi_scores, pol_adj=pol_adj)
+        anchors = self._dense_anchors(candidates, dense, phi_scores, pol_adj=pol_adj, query=query)
         if anchors:
             anchor_docs = {a["document"] for a in anchors}
             filtered = sorted(
@@ -1093,7 +1202,8 @@ class HCADRetriever:
 
         self._ensure_components()
         model = model or self.model_name
-        contexts = self.retrieve(question, k=k)
+        ret_query = self._prompt_builder.build_mcq_retrieval_query(question, options)
+        contexts = self.retrieve(ret_query, k=k)
         messages = self._prompt_builder.build_mcq_prompt(
             question, options, contexts=contexts, few_shot=ENABLE_FEW_SHOT,
         )

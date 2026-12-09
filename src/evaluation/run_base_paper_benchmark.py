@@ -374,6 +374,9 @@ def _hcad_config_id() -> str:
         tau_sat,
     )
     t_mode = os.getenv("HCAD_TENSOR_MODE", "static").strip().lower()
+def _hcad_config_id() -> str:
+    from src.config import sparse_candidates
+    t_mode = os.environ.get("HCAD_TENSOR_MODE", "static")
     return (
         f"evidence-v4|gen={LLM_MODEL}|dw={dense_weight():g}"
         f"|lw={lex_weight():g}|pol={int(polarity_scoring_enabled())}"
@@ -383,7 +386,7 @@ def _hcad_config_id() -> str:
         f"|mask={int(presence_masking_enabled())}|rv={int(relation_vocab_enabled())}"
         f"|ortho={ortho_strength():g}|gate={int(decision_gate_enabled())}"
         f"|gmin={gate_min_relevance():g}|ce={cross_encoder_weight():g}"
-        f"|temp={LLM_TEMPERATURE:g}"
+        f"|sc={sparse_candidates()}|temp={LLM_TEMPERATURE:g}"
     )
 
 
@@ -978,9 +981,18 @@ def build_arms(arm_ids: Sequence[str]) -> Dict[str, BenchmarkArm]:
 
     hcad_ids = [a for a in arm_ids if a == "hcad" or a in ABLATION_ARMS]
     if hcad_ids or "graphrag" in arm_ids:
+        from src.config import sparse_candidates
         from src.core.hcad_retriever import HCADRetriever
 
-        hcad = HCADRetriever(fail_on_vector_error=True)
+        hcad = HCADRetriever(fail_on_vector_error=True, bm25_index=bm25_index)
+        if bm25_index is None and hcad_ids and sparse_candidates() > 0:
+            corpus_col = vanilla.collection if vanilla is not None else hcad.collection
+            if callable(getattr(corpus_col, "count", None)) and callable(getattr(corpus_col, "get", None)):
+                from src.baselines.sparse_retrievers import BM25Index
+
+                logger.info("Building BM25 index over the vector-store corpus for HCAD-RAG...")
+                bm25_index = BM25Index.from_collection(corpus_col)
+                hcad._bm25_index = bm25_index
         if reranker is not None and getattr(hcad, "_cross_encoder", None) is None:
             hcad._cross_encoder = reranker.cross_encoder
         hcad._ensure_components()

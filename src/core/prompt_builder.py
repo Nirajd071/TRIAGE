@@ -86,6 +86,10 @@ def _evidence_source(context: Dict[str, Any]) -> str:
         label = "PrimeKG n-ary fact"
     elif meta.get("source") == "textbooks":
         return "Medical textbook"
+    elif meta.get("source") == "statpearls":
+        return "StatPearls clinical reference"
+    elif meta.get("source") in ("pubmed", "pubmed_abstracts"):
+        return "PubMed abstract"
     elif meta.get("doc_type") == "clinical_text" or meta.get("source") == "pmc":
         return "PubMed Central article"
     elif relation or source in ("graph", "graph_hyperedge"):
@@ -178,13 +182,23 @@ PUBMEDQA_COT_EXEMPLARS = [
         "reasoning": "Clinical trial evidence in non-deficient community-dwelling adults is genuinely conditional on baseline serum levels, dosing regimen, and calcium co-administration rather than showing uniform effect. Therefore, the correct answer is C.",
         "answer_letter": "C",
     },
+    {
+        "question": "Does prophylactic magnesium sulfate infusion prevent chronic neuropathic pain after arthroscopic knee surgery in low-risk adults?",
+        "options": {
+            "A": "yes",
+            "B": "no",
+            "C": "maybe",
+        },
+        "reasoning": "Although magnesium has NMDA-receptor antagonist biological plausibility, controlled perioperative clinical trials show no reliable reduction in persistent postoperative neuropathic pain compared with placebo. Therefore, the correct answer is B.",
+        "answer_letter": "B",
+    },
 ]
 
 PUBMEDQA_COT_SYSTEM_PROMPT = (
     "You are an expert biomedical researcher evaluating empirical study questions (A: yes, B: no, C: maybe). "
-    "Many empirical study questions have negative findings (B: no): choose B (no) whenever biological or clinical evidence refutes the claim, shows no consistent benefit, or fails to support the tested intervention/association; "
-    "choose A (yes) only when evidence affirmatively establishes the relationship/effect; "
-    "and reserve C (maybe) strictly for genuinely conditional, borderline, or conflicting biomedical consensus—never pick C merely because supplementary snippets omit details of the exact study. "
+    "Negative study findings are frequent (B: no): choose B (no) whenever biological or clinical evidence refutes the claim, shows no reliable benefit or difference, or fails to support the tested intervention/hypothesis, EVEN IF mechanistic pathways exist. "
+    "Choose A (yes) only when clinical evidence affirmatively establishes the relationship/effect; "
+    "and reserve C (maybe) strictly for genuinely conditional, borderline, or conflicting consensus—never pick C merely because supplementary snippets omit details of the exact study. "
     "Think step-by-step in 1-3 concise sentences and state your final answer as: Therefore, the correct answer is [LETTER]."
 )
 
@@ -262,6 +276,31 @@ class PromptBuilder:
             for k, v in options.items()
         }
         return normalized == {"A": "yes", "B": "no", "C": "maybe"}
+
+    @staticmethod
+    def build_mcq_retrieval_query(
+        question: str,
+        options: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Enrich retrieval query with non-trivial MCQ option terms without changing prompts.
+
+        Binary/trinary yes/no/maybe questions keep the raw stem so choice
+        words never dilute BM25 or dense embeddings.
+        """
+        stem = str(question or "").strip()
+        if not options:
+            return stem
+        norm_vals = {
+            str(v).strip().lower() for v in options.values() if str(v).strip()
+        }
+        if not norm_vals or norm_vals <= {"yes", "no", "maybe", "true", "false"}:
+            return stem
+        opt_terms = [
+            str(options[k]).strip()
+            for k in sorted(options.keys(), key=lambda x: str(x))
+            if str(options[k]).strip()
+        ]
+        return f"{stem}\nOptions: {'; '.join(opt_terms)}" if opt_terms else stem
 
     def build_concise_qa_prompt(
         self,
@@ -372,8 +411,9 @@ class PromptBuilder:
             context_block = self.format_contexts_block(contexts)
             guidance = (
                 "Treat the snippets above strictly as auxiliary background reference (they come from a general biomedical corpus and usually do not include the specific target study). "
-                "Reason from established biomedical science: choose A (yes) if evidence supports the effect or association, "
-                "choose B (no) if evidence refutes it or shows no reliable effect (negative study findings are common—do not bias toward yes), "
+                "A biological association in background snippets does NOT confirm clinical efficacy or study benefit—evaluate whether clinical evidence supports the claim: "
+                "choose A (yes) if clinical evidence clearly supports the effect or association, "
+                "choose B (no) if evidence refutes it or shows no consistent clinical benefit (negative findings are common—do not default to yes or maybe), "
                 "and choose C (maybe) ONLY if established clinical findings themselves are genuinely conditional or conflicting, NEVER merely because the snippets omit this exact study. "
                 if is_ynm
                 else "Use any snippet above ONLY if it directly informs this patient vignette; ignore unrelated background snippets and apply clinical medical reasoning to select the single best answer. "

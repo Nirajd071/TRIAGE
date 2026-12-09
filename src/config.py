@@ -194,6 +194,18 @@ def cross_encoder_weight() -> float:
     return min(1.0, max(0.0, val))
 
 
+# Global sparse BM25 candidates injected into HCAD's candidate pool alongside
+# dense vector hits and KG expansion so rare clinical terms are never missed.
+SPARSE_CANDIDATES = 15
+
+
+def sparse_candidates() -> int:
+    try:
+        return max(0, int(os.environ.get("HCAD_SPARSE_CANDIDATES", SPARSE_CANDIDATES)))
+    except ValueError:
+        return SPARSE_CANDIDATES
+
+
 # Hyperedge rendering: KG triples sharing (head, relation) are emitted as ONE
 # evidence line ("Metformin is indicated for: A; B; C.") instead of repeating
 # head + verb per fact - the hyperedge as a unit, ~3x more facts per word of
